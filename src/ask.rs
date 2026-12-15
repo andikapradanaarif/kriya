@@ -1,6 +1,6 @@
 use crate::accounting::{
     assess_usage_cost, reserve_request_cost, AccountingError, CostAssessment, CostAuthorization,
-    CostReservation, RateCard, UsageObservation,
+    CostReservation, CostStatus, RateCard, UsageObservation,
 };
 use crate::context::{ContextError, ContextLimits, ContextPreview, ContextSnapshot};
 use crate::openai::{
@@ -660,20 +660,25 @@ fn render_live_human(report: &AskReport) -> String {
 
 fn write_usage_line(output: &mut String, label: &str, value: Option<u64>) {
     match value {
-        Some(value) => write_line(output, format!("{label}       {value}")),
-        None => write_line(output, format!("{label}       unknown")),
+        Some(value) => write_line(output, format!("{label:<20} {value}")),
+        None => write_line(output, format!("{label:<20} unknown")),
     }
 }
 
 fn describe_cost(cost: &CostAssessment) -> String {
+    let status = match cost.status {
+        CostStatus::NotApplicable => "not applicable",
+        CostStatus::EstimatedUpperBound => "estimated upper bound",
+        CostStatus::UnknownMissingPricing => "unknown: missing pricing",
+        CostStatus::UnknownMissingUsage => "unknown: missing usage",
+        CostStatus::UnknownIncompleteUsage => "unknown: incomplete usage",
+        CostStatus::UnknownInconsistentUsage => "unknown: inconsistent usage",
+        CostStatus::CostControlViolation => "cost-control violation",
+        CostStatus::UnresolvedRemoteUse => "unresolved remote use",
+    };
     match cost.amount_usd_micros {
-        Some(amount) => format!(
-            "{:?}: {} — {}",
-            cost.status,
-            format_micro_usd(amount),
-            cost.detail
-        ),
-        None => format!("{:?}: {}", cost.status, cost.detail),
+        Some(amount) => format!("{}: {} — {}", status, format_micro_usd(amount), cost.detail),
+        None => format!("{}: {}", status, cost.detail),
     }
 }
 
