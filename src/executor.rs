@@ -103,9 +103,9 @@ impl CountingFakeExecutor {
 impl Executor for CountingFakeExecutor {
     fn execute(&mut self, action: &ValidatedAction) -> Result<ExecutionObservation, ExecutorError> {
         self.invocations.push(ExecutorInvocation {
-            call_id: action.call_id.clone(),
-            command: action.command.clone(),
-            timeout_ms: action.timeout_ms,
+            call_id: action.call_id().to_string(),
+            command: action.command().to_string(),
+            timeout_ms: action.timeout_ms(),
         });
 
         self.scripted_results.pop_front().unwrap_or_else(|| {

@@ -158,15 +158,16 @@ impl RangeBoundaryOracle {
 
 impl Verifier for RangeBoundaryOracle {
     fn verify(&self, turns: &[ConversationTurn]) -> VerificationOutcome {
-        let Some(turn) = turns
-            .iter()
-            .rev()
-            .find(|turn| turn.action.command == CHECK_COMMAND)
-        else {
+        let Some(turn) = turns.last() else {
             return VerificationOutcome::simulated_failed(
                 "declared range-boundary check observation is missing",
             );
         };
+        if turn.action.command() != CHECK_COMMAND {
+            return VerificationOutcome::simulated_failed(
+                "current declared range-boundary check observation is missing; later general actions invalidate earlier check evidence",
+            );
+        }
 
         let report = self.evaluate_observation(&turn.observation);
         if report.passed {

@@ -87,11 +87,27 @@ pub enum ProviderOutcome {
 
 /// An action after complete protocol validation. Its command remains inert
 /// data until a future isolated executor interprets it under explicit policy.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Construction is restricted so deserialization or external callers cannot
+/// bypass validation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ValidatedAction {
-    pub call_id: String,
-    pub command: String,
-    pub timeout_ms: Option<u64>,
+    call_id: String,
+    command: String,
+    timeout_ms: Option<u64>,
+}
+
+impl ValidatedAction {
+    pub fn call_id(&self) -> &str {
+        &self.call_id
+    }
+
+    pub fn command(&self) -> &str {
+        &self.command
+    }
+
+    pub fn timeout_ms(&self) -> Option<u64> {
+        self.timeout_ms
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -217,9 +233,9 @@ pub fn validate_model_message(
     Ok(ResponseDecision::Final(final_text.clone()))
 }
 
-/// Verification evidence in this PR is simulated. `Unchecked` means the run
-/// completed without declared checks; `NotRun` means the run ended before a
-/// checking decision was reached.
+/// Verification evidence in this PR is simulated. `Unchecked` means no
+/// verification obligation was declared; `NotRun` means required verification
+/// has not run or no checking verdict is available.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VerificationStatus {
@@ -239,7 +255,7 @@ impl VerificationOutcome {
     pub fn not_run() -> Self {
         Self {
             status: VerificationStatus::NotRun,
-            detail: "the run ended before checking".to_string(),
+            detail: "required verification has not run".to_string(),
         }
     }
 

@@ -78,8 +78,8 @@ pub fn render_human(report: &DemoReport) -> String {
             format!(
                 "  {}. {} — {}",
                 index + 1,
-                turn.action.call_id,
-                compact(&turn.action.command)
+                turn.action.call_id(),
+                compact(turn.action.command())
             ),
         );
         write_line(

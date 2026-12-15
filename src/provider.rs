@@ -1,10 +1,10 @@
 use crate::executor::ExecutionObservation;
 use crate::protocol::{ProviderOutcome, Task, ValidatedAction};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::collections::VecDeque;
 
 /// One settled simulated execution turn visible to a future provider request.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ConversationTurn {
     pub action: ValidatedAction,
     pub observation: ExecutionObservation,

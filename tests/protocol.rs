@@ -13,14 +13,12 @@ fn valid_single_action_is_accepted() {
 
     let decision = validate_model_message(&message, &no_prior_ids(), 100).unwrap();
 
-    assert_eq!(
-        decision,
-        ResponseDecision::Action(kriya::protocol::ValidatedAction {
-            call_id: "call-1".to_string(),
-            command: "cat fixture".to_string(),
-            timeout_ms: Some(25),
-        })
-    );
+    let ResponseDecision::Action(action) = decision else {
+        panic!("valid action response should produce an action decision");
+    };
+    assert_eq!(action.call_id(), "call-1");
+    assert_eq!(action.command(), "cat fixture");
+    assert_eq!(action.timeout_ms(), Some(25));
 }
 
 #[test]

@@ -1,7 +1,7 @@
 use crate::executor::Executor;
 use crate::protocol::{
     validate_model_message, ProtocolRejection, ProviderOutcome, ResponseDecision, Task,
-    VerificationOutcome,
+    VerificationOutcome, VerificationStatus,
 };
 use crate::provider::{ConversationTurn, Provider, ProviderRequest};
 use serde::{Deserialize, Serialize};
@@ -64,6 +64,7 @@ pub enum TerminalReason {
     RequestLimitReached,
     ActionLimitReached,
     CheckFailed,
+    VerificationUnavailable,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,7 +91,7 @@ pub struct RunMetrics {
     pub action_settlements: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct RunReport {
     pub task: Task,
     pub terminal: TerminalOutcome,
@@ -256,24 +257,9 @@ impl Controller {
                                 "model requested finalization",
                             );
                             self.verification = verifier.verify(&self.turns);
-                            match self.verification.status {
-                                crate::protocol::VerificationStatus::SimulatedFailed => {
-                                    break self.finish(
-                                        &mut phase,
-                                        TerminalStatus::Incomplete,
-                                        TerminalReason::CheckFailed,
-                                        Some(self.verification.detail.clone()),
-                                    );
-                                }
-                                _ => {
-                                    break self.finish(
-                                        &mut phase,
-                                        TerminalStatus::Completed,
-                                        TerminalReason::ModelFinal,
-                                        None,
-                                    );
-                                }
-                            }
+                            let (status, reason, detail) =
+                                terminal_decision_for_verification(&self.verification);
+                            break self.finish(&mut phase, status, reason, detail);
                         }
                         ResponseDecision::Action(action) => {
                             self.metrics.validated_actions += 1;
@@ -284,22 +270,22 @@ impl Controller {
                                     TerminalReason::ActionLimitReached,
                                     Some(format!(
                                         "action limit {} was reached before `{}` could be dispatched",
-                                        self.limits.max_actions, action.call_id
+                                        self.limits.max_actions, action.call_id()
                                     )),
                                 );
                             }
 
-                            self.seen_call_ids.insert(action.call_id.clone());
+                            self.seen_call_ids.insert(action.call_id().to_string());
                             self.transition(
                                 &mut phase,
                                 RunPhase::Executing,
-                                format!("action `{}` admitted", action.call_id),
+                                format!("action `{}` admitted", action.call_id()),
                             );
                             self.metrics.actions_dispatched += 1;
                             self.metrics.executor_invocations += 1;
 
                             match executor.execute(&action) {
-                                Ok(observation) if observation.call_id == action.call_id => {
+                                Ok(observation) if observation.call_id == action.call_id() => {
                                     self.metrics.action_settlements += 1;
                                     self.turns.push(ConversationTurn {
                                         action,
@@ -318,7 +304,8 @@ impl Controller {
                                         TerminalReason::ExecutorResultMismatch,
                                         Some(format!(
                                             "executor returned `{}` for `{}`",
-                                            observation.call_id, action.call_id
+                                            observation.call_id,
+                                            action.call_id()
                                         )),
                                     );
                                 }
@@ -376,6 +363,26 @@ impl Controller {
             reason,
             detail,
         }
+    }
+}
+
+fn terminal_decision_for_verification(
+    verification: &VerificationOutcome,
+) -> (TerminalStatus, TerminalReason, Option<String>) {
+    match verification.status {
+        VerificationStatus::Unchecked | VerificationStatus::SimulatedPassed => {
+            (TerminalStatus::Completed, TerminalReason::ModelFinal, None)
+        }
+        VerificationStatus::SimulatedFailed => (
+            TerminalStatus::Incomplete,
+            TerminalReason::CheckFailed,
+            Some(verification.detail.clone()),
+        ),
+        VerificationStatus::NotRun => (
+            TerminalStatus::Incomplete,
+            TerminalReason::VerificationUnavailable,
+            Some(verification.detail.clone()),
+        ),
     }
 }
 
