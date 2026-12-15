@@ -116,6 +116,7 @@ fn usage_cost_uses_uncached_input_upper_bound_and_does_not_double_count_reasonin
         completion_tokens: Some(100),
         reasoning_tokens: Some(80),
         total_tokens: Some(1_100),
+        ..UsageObservation::default()
     };
 
     let assessment = assess_usage_cost(Some(&usage), Some(&rates()), &reservation);
@@ -176,6 +177,7 @@ fn inconsistent_cached_and_reasoning_token_classes_make_cost_unknown() {
         completion_tokens: Some(5),
         reasoning_tokens: Some(6),
         total_tokens: Some(15),
+        ..UsageObservation::default()
     };
 
     let assessment = assess_usage_cost(Some(&usage), Some(&rates()), &reservation);

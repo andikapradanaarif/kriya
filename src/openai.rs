@@ -22,7 +22,6 @@ pub struct OpenAiCompatibleConfig {
     api_key: String,
     timeout: Duration,
     connect_timeout: Duration,
-    max_output_tokens: u64,
     max_response_bytes: usize,
 }
 
@@ -34,7 +33,6 @@ impl fmt::Debug for OpenAiCompatibleConfig {
             .field("api_key", &"<redacted>")
             .field("timeout", &self.timeout)
             .field("connect_timeout", &self.connect_timeout)
-            .field("max_output_tokens", &self.max_output_tokens)
             .field("max_response_bytes", &self.max_response_bytes)
             .finish()
     }
@@ -47,7 +45,6 @@ impl OpenAiCompatibleConfig {
         api_key: impl Into<String>,
         timeout: Duration,
         connect_timeout: Duration,
-        max_output_tokens: u64,
         max_response_bytes: usize,
     ) -> Result<Self, ProviderConfigError> {
         let endpoint = chat_completions_endpoint(base_url)?;
@@ -65,9 +62,6 @@ impl OpenAiCompatibleConfig {
         if connect_timeout.is_zero() || connect_timeout > timeout {
             return Err(ProviderConfigError::InvalidConnectTimeout);
         }
-        if max_output_tokens == 0 {
-            return Err(ProviderConfigError::ZeroOutputTokenLimit);
-        }
         if max_response_bytes == 0 {
             return Err(ProviderConfigError::ZeroResponseByteLimit);
         }
@@ -78,13 +72,19 @@ impl OpenAiCompatibleConfig {
             api_key,
             timeout,
             connect_timeout,
-            max_output_tokens,
             max_response_bytes,
         })
     }
 
     pub fn endpoint(&self) -> &Url {
         &self.endpoint
+    }
+
+    /// Whether the configured host is loopback. This is only a transport
+    /// boundary check; it is not evidence that the service is synthetic or
+    /// free, so callers must still explicitly admit controlled test use.
+    pub fn endpoint_is_loopback(&self) -> bool {
+        is_loopback_host(&self.endpoint)
     }
 
     pub fn model(&self) -> &str {
@@ -98,10 +98,6 @@ impl OpenAiCompatibleConfig {
     pub fn connect_timeout(&self) -> Duration {
         self.connect_timeout
     }
-
-    pub fn max_output_tokens(&self) -> u64 {
-        self.max_output_tokens
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -114,7 +110,6 @@ pub enum ProviderConfigError {
     MissingOrInvalidApiKey,
     ZeroTimeout,
     InvalidConnectTimeout,
-    ZeroOutputTokenLimit,
     ZeroResponseByteLimit,
 }
 
@@ -131,7 +126,6 @@ impl ProviderConfigError {
             Self::MissingOrInvalidApiKey => "missing_or_invalid_api_key",
             Self::ZeroTimeout => "zero_timeout",
             Self::InvalidConnectTimeout => "invalid_connect_timeout",
-            Self::ZeroOutputTokenLimit => "zero_output_token_limit",
             Self::ZeroResponseByteLimit => "zero_response_byte_limit",
         }
     }
@@ -157,7 +151,6 @@ impl fmt::Display for ProviderConfigError {
                 f,
                 "connection timeout must be positive and no longer than the total request timeout"
             ),
-            Self::ZeroOutputTokenLimit => write!(f, "maximum output tokens must be positive"),
             Self::ZeroResponseByteLimit => write!(f, "maximum response bytes must be positive"),
         }
     }
@@ -266,7 +259,7 @@ struct ChatMessage<'a> {
 /// Serialize one non-streaming chat-completion request. No tool schema,
 /// sampling override, retry directive, memory lookup, or provider-specific
 /// extension is included.
-pub fn serialize_chat_completion_request(
+pub(crate) fn serialize_chat_completion_request(
     snapshot: &ContextSnapshot,
     model: &str,
     max_completion_tokens: u64,
@@ -385,6 +378,9 @@ pub struct ProviderExchange {
 /// Dispatch exactly one serialized request. Redirects and retries are disabled.
 /// Dropping the in-flight future on cancellation is the transport cancellation
 /// mechanism; no second request is started afterwards.
+/// Dispatch one already prepared request with the configuration used to prepare it.
+/// This is the low-level transport primitive; admission, reservation and route
+/// qualification are enforced by `prepare_live_request`, not repeated here.
 pub async fn invoke_openai_chat_completion(
     config: &OpenAiCompatibleConfig,
     request: SerializedChatCompletionRequest,
@@ -601,6 +597,11 @@ struct ParsedSuccess {
     finish_reason: Option<String>,
 }
 
+struct AnswerInterpretation {
+    outcome: AskProviderOutcome,
+    finish_reason: Option<String>,
+}
+
 fn parse_success_body(
     body: &[u8],
     requested_model: &str,
@@ -615,90 +616,98 @@ fn parse_success_body(
             detail: "response JSON is not an object".to_string(),
         })?;
 
-    let model = optional_string_field(&value, "model")?;
-    let response_id = optional_string_field(&value, "id")?;
+    let mut malformed_metadata = None;
+    let model = match optional_string_field(&value, "model") {
+        Ok(model) => model,
+        Err(detail) => {
+            malformed_metadata = Some(detail);
+            None
+        }
+    };
+    let response_id = match optional_string_field(&value, "id") {
+        Ok(response_id) => response_id,
+        Err(detail) => {
+            if malformed_metadata.is_none() {
+                malformed_metadata = Some(detail);
+            }
+            None
+        }
+    };
     let usage = match object.get("usage") {
         None | Some(Value::Null) => None,
-        Some(raw_usage) => Some(parse_usage(raw_usage)?),
+        Some(raw_usage) => Some(parse_usage(raw_usage)),
     };
 
-    let identity_outcome = match model.as_deref() {
-        None => Some(AskProviderOutcome::MissingModelIdentity),
+    // Interpret answer-shaped evidence independently from metadata and usage.
+    // Even when model identity takes precedence as the typed outcome, finish
+    // metadata remains available for diagnostics instead of being discarded.
+    let answer = interpret_answer(object);
+
+    let outcome = match model.as_deref() {
+        None if malformed_metadata.is_none() => AskProviderOutcome::MissingModelIdentity,
         Some(returned_model) if returned_model != requested_model => {
-            Some(AskProviderOutcome::UnexpectedModelIdentity {
+            AskProviderOutcome::UnexpectedModelIdentity {
                 requested_model: requested_model.to_string(),
                 returned_model: returned_model.to_string(),
-            })
+            }
         }
-        Some(_) => None,
+        _ => match malformed_metadata {
+            Some(detail) => AskProviderOutcome::MalformedResponse { detail },
+            None => answer.outcome,
+        },
     };
-    if let Some(outcome) = identity_outcome {
-        return Ok(ParsedSuccess {
-            outcome,
-            usage,
-            model,
-            response_id,
-            finish_reason: None,
-        });
-    }
 
-    let choices = object
-        .get("choices")
-        .and_then(Value::as_array)
-        .ok_or_else(|| AskProviderOutcome::MalformedResponse {
-            detail: "response does not contain a choices array".to_string(),
-        })?;
+    Ok(ParsedSuccess {
+        outcome,
+        usage,
+        model,
+        response_id,
+        finish_reason: answer.finish_reason,
+    })
+}
+
+fn interpret_answer(object: &serde_json::Map<String, Value>) -> AnswerInterpretation {
+    let Some(choices) = object.get("choices").and_then(Value::as_array) else {
+        return malformed_answer("response does not contain a choices array", None);
+    };
     if choices.is_empty() {
-        return Ok(ParsedSuccess {
+        return AnswerInterpretation {
             outcome: AskProviderOutcome::EmptyAnswer,
-            usage,
-            model,
-            response_id,
             finish_reason: None,
-        });
+        };
     }
     if choices.len() != 1 {
-        return Ok(ParsedSuccess {
+        return AnswerInterpretation {
             outcome: AskProviderOutcome::UnsupportedResponseShape {
                 detail: "response contains multiple choices".to_string(),
             },
-            usage,
-            model,
-            response_id,
             finish_reason: None,
-        });
+        };
     }
 
-    let choice = choices[0]
-        .as_object()
-        .ok_or_else(|| AskProviderOutcome::MalformedResponse {
-            detail: "response choice is not an object".to_string(),
-        })?;
+    let Some(choice) = choices[0].as_object() else {
+        return malformed_answer("response choice is not an object", None);
+    };
     let finish_reason = match choice.get("finish_reason") {
         None | Some(Value::Null) => None,
         Some(Value::String(reason)) => Some(reason.clone()),
         Some(_) => {
-            return Err(AskProviderOutcome::MalformedResponse {
-                detail: "finish reason is not a string".to_string(),
-            })
+            return malformed_answer("finish reason is not a string", None);
         }
     };
-    let message = choice
-        .get("message")
-        .and_then(Value::as_object)
-        .ok_or_else(|| AskProviderOutcome::MalformedResponse {
-            detail: "response choice does not contain a message object".to_string(),
-        })?;
+    let Some(message) = choice.get("message").and_then(Value::as_object) else {
+        return malformed_answer(
+            "response choice does not contain a message object",
+            finish_reason,
+        );
+    };
     if message.get("role").and_then(Value::as_str) != Some("assistant") {
-        return Ok(ParsedSuccess {
+        return AnswerInterpretation {
             outcome: AskProviderOutcome::UnsupportedResponseShape {
                 detail: "response message role is not assistant".to_string(),
             },
-            usage,
-            model,
-            response_id,
             finish_reason,
-        });
+        };
     }
 
     let has_tool_call = message
@@ -710,13 +719,10 @@ fn parse_success_body(
         || finish_reason.as_deref() == Some("tool_calls")
         || finish_reason.as_deref() == Some("function_call");
     if has_tool_call {
-        return Ok(ParsedSuccess {
+        return AnswerInterpretation {
             outcome: AskProviderOutcome::UnexpectedToolCall,
-            usage,
-            model,
-            response_id,
             finish_reason,
-        });
+        };
     }
 
     let refusal = match message.get("refusal") {
@@ -724,40 +730,31 @@ fn parse_success_body(
         Some(Value::String(refusal)) if !refusal.trim().is_empty() => Some(refusal.clone()),
         Some(Value::String(_)) => None,
         Some(_) => {
-            return Ok(ParsedSuccess {
+            return AnswerInterpretation {
                 outcome: AskProviderOutcome::UnsupportedResponseShape {
                     detail: "response refusal is not a string".to_string(),
                 },
-                usage,
-                model,
-                response_id,
                 finish_reason,
-            })
+            }
         }
     };
     if let Some(refusal) = refusal {
-        return Ok(ParsedSuccess {
+        return AnswerInterpretation {
             outcome: AskProviderOutcome::Refusal { refusal },
-            usage,
-            model,
-            response_id,
             finish_reason,
-        });
+        };
     }
 
     let content = match message.get("content") {
         None | Some(Value::Null) => String::new(),
         Some(Value::String(content)) => content.clone(),
         Some(_) => {
-            return Ok(ParsedSuccess {
+            return AnswerInterpretation {
                 outcome: AskProviderOutcome::UnsupportedResponseShape {
                     detail: "assistant content is not a plain string".to_string(),
                 },
-                usage,
-                model,
-                response_id,
                 finish_reason,
-            })
+            }
         }
     };
 
@@ -789,81 +786,109 @@ fn parse_success_body(
         }
     };
 
-    Ok(ParsedSuccess {
+    AnswerInterpretation {
         outcome,
-        usage,
-        model,
-        response_id,
         finish_reason,
-    })
+    }
 }
 
-fn optional_string_field(value: &Value, field: &str) -> Result<Option<String>, AskProviderOutcome> {
+fn malformed_answer(detail: &str, finish_reason: Option<String>) -> AnswerInterpretation {
+    AnswerInterpretation {
+        outcome: AskProviderOutcome::MalformedResponse {
+            detail: detail.to_string(),
+        },
+        finish_reason,
+    }
+}
+
+fn optional_string_field(value: &Value, field: &str) -> Result<Option<String>, String> {
     match value.get(field) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(text)) => Ok(Some(text.clone())),
-        Some(_) => Err(AskProviderOutcome::MalformedResponse {
-            detail: format!("response field `{field}` is not a string"),
-        }),
+        Some(_) => Err(format!("response field `{field}` is not a string")),
     }
 }
 
-fn parse_usage(value: &Value) -> Result<UsageObservation, AskProviderOutcome> {
-    let object = value
-        .as_object()
-        .ok_or_else(|| AskProviderOutcome::MalformedResponse {
-            detail: "usage is not an object".to_string(),
-        })?;
-    let prompt_details = optional_object_field(object, "prompt_tokens_details")?;
-    let completion_details = optional_object_field(object, "completion_tokens_details")?;
-    Ok(UsageObservation {
-        prompt_tokens: optional_u64(object, "prompt_tokens")?,
-        cached_input_tokens: prompt_details
-            .map(|details| optional_u64(details, "cached_tokens"))
-            .transpose()?
-            .flatten(),
-        cache_write_tokens: prompt_details
-            .map(|details| optional_u64(details, "cache_write_tokens"))
-            .transpose()?
-            .flatten(),
-        completion_tokens: optional_u64(object, "completion_tokens")?,
-        reasoning_tokens: completion_details
-            .map(|details| optional_u64(details, "reasoning_tokens"))
-            .transpose()?
-            .flatten(),
-        total_tokens: optional_u64(object, "total_tokens")?,
-    })
-}
+fn parse_usage(value: &Value) -> UsageObservation {
+    let mut contains_malformed_fields = false;
+    let Some(object) = value.as_object() else {
+        return UsageObservation {
+            contains_malformed_fields: true,
+            ..UsageObservation::default()
+        };
+    };
 
-fn optional_object_field<'a>(
-    object: &'a serde_json::Map<String, Value>,
-    field: &str,
-) -> Result<Option<&'a serde_json::Map<String, Value>>, AskProviderOutcome> {
-    match object.get(field) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Object(details)) => Ok(Some(details)),
-        Some(_) => Err(AskProviderOutcome::MalformedResponse {
-            detail: format!("usage field `{field}` is not an object"),
-        }),
+    let prompt_tokens =
+        optional_u64_evidence(object, "prompt_tokens", &mut contains_malformed_fields);
+    let cached_input_tokens = usage_detail_u64(
+        object,
+        "prompt_tokens_details",
+        "cached_tokens",
+        &mut contains_malformed_fields,
+    );
+    let cache_write_tokens = usage_detail_u64(
+        object,
+        "prompt_tokens_details",
+        "cache_write_tokens",
+        &mut contains_malformed_fields,
+    );
+    let completion_tokens =
+        optional_u64_evidence(object, "completion_tokens", &mut contains_malformed_fields);
+    let reasoning_tokens = usage_detail_u64(
+        object,
+        "completion_tokens_details",
+        "reasoning_tokens",
+        &mut contains_malformed_fields,
+    );
+    let total_tokens =
+        optional_u64_evidence(object, "total_tokens", &mut contains_malformed_fields);
+
+    UsageObservation {
+        prompt_tokens,
+        cached_input_tokens,
+        cache_write_tokens,
+        completion_tokens,
+        reasoning_tokens,
+        total_tokens,
+        contains_malformed_fields,
     }
 }
 
-fn optional_u64(
+fn usage_detail_u64(
+    object: &serde_json::Map<String, Value>,
+    object_field: &str,
+    counter_field: &str,
+    contains_malformed_fields: &mut bool,
+) -> Option<u64> {
+    match object.get(object_field) {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(details)) => {
+            optional_u64_evidence(details, counter_field, contains_malformed_fields)
+        }
+        Some(_) => {
+            *contains_malformed_fields = true;
+            None
+        }
+    }
+}
+
+fn optional_u64_evidence(
     object: &serde_json::Map<String, Value>,
     field: &str,
-) -> Result<Option<u64>, AskProviderOutcome> {
+    contains_malformed_fields: &mut bool,
+) -> Option<u64> {
     match object.get(field) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Number(number)) => {
-            number
-                .as_u64()
-                .map(Some)
-                .ok_or_else(|| AskProviderOutcome::MalformedResponse {
-                    detail: format!("usage field `{field}` is not a nonnegative integer"),
-                })
+        None | Some(Value::Null) => None,
+        Some(Value::Number(number)) => match number.as_u64() {
+            Some(value) => Some(value),
+            None => {
+                *contains_malformed_fields = true;
+                None
+            }
+        },
+        Some(_) => {
+            *contains_malformed_fields = true;
+            None
         }
-        Some(_) => Err(AskProviderOutcome::MalformedResponse {
-            detail: format!("usage field `{field}` is not a number"),
-        }),
     }
 }

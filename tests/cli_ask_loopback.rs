@@ -166,6 +166,7 @@ fn live_args(root: &str, address: SocketAddr, json: bool) -> Vec<String> {
         "10000".to_string(),
         "--input-token-bound-policy".to_string(),
         "serialized-request-bytes-v1".to_string(),
+        "--controlled-loopback-test".to_string(),
         "--max-cost-usd-micros".to_string(),
         "20000".to_string(),
         "--input-price-usd-micros-per-million-tokens".to_string(),
@@ -609,6 +610,294 @@ fn unexpected_returned_model_is_not_priced_with_requested_model_rates() {
         value["provider"]["returned_model"],
         "completely-different-model"
     );
+    assert_eq!(
+        value["cost"]["assessment"]["status"],
+        "unknown_unsupported_model_identity"
+    );
+    assert!(value["cost"]["assessment"]["amount_usd_micros"].is_null());
+}
+
+fn usage_evidence_fragment(prompt_tokens: u64, completion_tokens: u64) -> String {
+    format!(
+        r#""usage":{{"prompt_tokens":{prompt_tokens},"completion_tokens":{completion_tokens},"total_tokens":{}}}"#,
+        prompt_tokens + completion_tokens
+    )
+}
+
+fn violations(value: &Value) -> &Vec<Value> {
+    value["cost"]["assessment"]["violations"]
+        .as_array()
+        .unwrap()
+}
+
+#[test]
+fn malformed_or_rejected_answers_retain_usage_and_resource_violations() {
+    let usage = usage_evidence_fragment(100, 17);
+    let cases = [
+        (
+            "missing message",
+            format!(
+                r#"{{"id":"chatcmpl-evidence","model":"loopback-model","choices":[{{"finish_reason":"stop"}}],{usage}}}"#
+            ),
+            "malformed_response",
+        ),
+        (
+            "invalid choices",
+            format!(
+                r#"{{"id":"chatcmpl-evidence","model":"loopback-model","choices":{{}}, {usage}}}"#
+            ),
+            "malformed_response",
+        ),
+        (
+            "malformed response id",
+            format!(
+                r#"{{"id":42,"model":"loopback-model","choices":[{{"message":{{"role":"assistant","content":"answer"}},"finish_reason":"stop"}}],{usage}}}"#
+            ),
+            "malformed_response",
+        ),
+        (
+            "invalid finish reason type",
+            format!(
+                r#"{{"id":"chatcmpl-evidence","model":"loopback-model","choices":[{{"message":{{"role":"assistant","content":"answer"}},"finish_reason":42}}],{usage}}}"#
+            ),
+            "malformed_response",
+        ),
+        (
+            "unsupported content",
+            format!(
+                r#"{{"id":"chatcmpl-evidence","model":"loopback-model","choices":[{{"message":{{"role":"assistant","content":[{{"type":"text","text":"answer"}}]}},"finish_reason":"stop"}}],{usage}}}"#
+            ),
+            "unsupported_response_shape",
+        ),
+        (
+            "unexpected tool call",
+            format!(
+                r#"{{"id":"chatcmpl-evidence","model":"loopback-model","choices":[{{"message":{{"role":"assistant","content":"text","tool_calls":[{{"id":"call"}}]}},"finish_reason":"stop"}}],{usage}}}"#
+            ),
+            "unexpected_tool_call",
+        ),
+        (
+            "mismatched returned model",
+            format!(
+                r#"{{"id":"chatcmpl-evidence","model":"completely-different-model","choices":[{{"message":{{"role":"assistant","content":"answer"}},"finish_reason":"stop"}}],{usage}}}"#
+            ),
+            "unexpected_model_identity",
+        ),
+    ];
+
+    for (name, body, expected_outcome) in cases {
+        let (_temp, root) = workspace();
+        let server = start_server("200 OK", body);
+        let args = live_args(&root, server.address, true);
+
+        let output = run_live(&args);
+
+        assert_eq!(
+            output.status.code(),
+            Some(8),
+            "{name}: confirmed output violation must control the exit status"
+        );
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(value["status"], "resource_violation", "{name}");
+        assert_eq!(value["outcome"]["kind"], expected_outcome, "{name}");
+        assert_eq!(
+            value["usage"]["completion_tokens"], 17,
+            "{name}: completion-token evidence was lost"
+        );
+        assert_eq!(
+            value["usage"]["prompt_tokens"], 100,
+            "{name}: prompt-token evidence was lost"
+        );
+        assert!(
+            violations(&value)
+                .iter()
+                .any(|violation| violation["kind"] == "output_token_ceiling_exceeded"),
+            "{name}: output violation was lost"
+        );
+    }
+}
+
+#[test]
+fn malformed_answer_retains_excessive_input_evidence() {
+    let usage = usage_evidence_fragment(10_001, 1);
+    let body = format!(
+        r#"{{"id":"chatcmpl-evidence","model":"loopback-model","choices":[{{"finish_reason":"stop"}}],{usage}}}"#
+    );
+    let (_temp, root) = workspace();
+    let server = start_server("200 OK", body);
+    let args = live_args(&root, server.address, true);
+
+    let output = run_live(&args);
+
+    assert_eq!(output.status.code(), Some(8));
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["status"], "resource_violation");
+    assert_eq!(value["outcome"]["kind"], "malformed_response");
+    assert_eq!(value["usage"]["prompt_tokens"], 10_001);
+    assert!(violations(&value)
+        .iter()
+        .any(|violation| violation["kind"] == "input_token_ceiling_exceeded"));
+}
+
+#[test]
+fn malformed_usage_details_preserve_counters_but_make_cost_unknown() {
+    let body = r#"{"model":"loopback-model","choices":[{"message":{"role":"assistant","content":"answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":17,"total_tokens":117,"prompt_tokens_details":{"cached_tokens":"malformed"}}}"#.to_string();
+    let (_temp, root) = workspace();
+    let server = start_server("200 OK", body);
+    let args = live_args(&root, server.address, true);
+
+    let output = run_live(&args);
+
+    assert_eq!(output.status.code(), Some(8));
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["status"], "resource_violation");
+    assert_eq!(value["usage"]["prompt_tokens"], 100);
+    assert_eq!(value["usage"]["completion_tokens"], 17);
+    assert_eq!(value["usage"]["contains_malformed_fields"], true);
+    assert_eq!(
+        value["cost"]["assessment"]["status"],
+        "unknown_inconsistent_usage"
+    );
+    assert!(violations(&value)
+        .iter()
+        .any(|violation| violation["kind"] == "output_token_ceiling_exceeded"));
+}
+
+#[test]
+fn inconsistent_usage_details_preserve_counters_and_violations() {
+    let body = r#"{"model":"loopback-model","choices":[{"message":{"role":"assistant","content":"answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":17,"total_tokens":117,"prompt_tokens_details":{"cached_tokens":200}}}"#.to_string();
+    let (_temp, root) = workspace();
+    let server = start_server("200 OK", body);
+    let args = live_args(&root, server.address, true);
+
+    let output = run_live(&args);
+
+    assert_eq!(output.status.code(), Some(8));
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["status"], "resource_violation");
+    assert_eq!(value["usage"]["prompt_tokens"], 100);
+    assert_eq!(value["usage"]["completion_tokens"], 17);
+    assert_eq!(value["usage"]["contains_malformed_fields"], false);
+    assert_eq!(
+        value["cost"]["assessment"]["status"],
+        "unknown_inconsistent_usage"
+    );
+    assert!(violations(&value)
+        .iter()
+        .any(|violation| violation["kind"] == "output_token_ceiling_exceeded"));
+}
+
+#[test]
+fn completely_malformed_json_preserves_unknown_accounting_without_evidence() {
+    let (_temp, root) = workspace();
+    let server = start_server("200 OK", "{".to_string());
+    let args = live_args(&root, server.address, true);
+
+    let output = run_live(&args);
+
+    assert_eq!(output.status.code(), Some(1));
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["status"], "failed");
+    assert_eq!(value["outcome"]["kind"], "malformed_response");
+    assert!(value["usage"].is_null());
+    assert_eq!(
+        value["cost"]["assessment"]["status"],
+        "unknown_missing_usage"
+    );
+    assert!(violations(&value).is_empty());
+}
+
+#[test]
+fn serialized_byte_policy_requires_explicit_controlled_loopback_admission() {
+    let (_temp, root) = workspace();
+    let server = start_server("200 OK", success_body("must not be used", true));
+    let mut args = live_args(&root, server.address, true);
+    let position = args
+        .iter()
+        .position(|arg| arg == "--controlled-loopback-test")
+        .unwrap();
+    args.remove(position);
+
+    let output = run_live(&args);
+
+    assert_eq!(output.status.code(), Some(4));
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["error"]["kind"], "input_token_bound_unavailable");
+    assert!(value["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("controlled-loopback-test"));
+    assert_eq!(value["dispatch_attempts"], 0);
+    thread::sleep(Duration::from_millis(25));
+    assert_eq!(server.count.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn external_route_is_rejected_before_dispatch_despite_serialized_byte_policy() {
+    let (_temp, root) = workspace();
+    let server = start_server("200 OK", success_body("must not be used", true));
+    let mut args = live_args(&root, server.address, true);
+    let position = args
+        .iter()
+        .position(|arg| arg.starts_with("http://") && arg.ends_with("/v1"))
+        .unwrap();
+    args[position] = "https://example.com/v1".to_string();
+
+    let output = run_live(&args);
+
+    assert_eq!(output.status.code(), Some(4));
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["error"]["kind"], "input_token_bound_unavailable");
+    let message = value["error"]["message"].as_str().unwrap();
+    assert!(message.contains("provider-specific input-token upper bound is unavailable"));
+    assert!(message.contains("controlled synthetic loopback tests"));
+    assert_eq!(value["dispatch_attempts"], 0);
+    thread::sleep(Duration::from_millis(25));
+    assert_eq!(server.count.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn malformed_optional_metadata_preserves_usage_without_operational_success() {
+    let usage = usage_evidence_fragment(100, 7);
+    let body = format!(
+        r#"{{"id":42,"model":"loopback-model","choices":[{{"message":{{"role":"assistant","content":"answer"}},"finish_reason":"stop"}}],{usage}}}"#
+    );
+    let (_temp, root) = workspace();
+    let server = start_server("200 OK", body);
+    let args = live_args(&root, server.address, true);
+
+    let output = run_live(&args);
+
+    assert_eq!(output.status.code(), Some(1));
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["status"], "failed");
+    assert_eq!(value["outcome"]["kind"], "malformed_response");
+    assert_eq!(value["usage"]["prompt_tokens"], 100);
+    assert_eq!(value["usage"]["completion_tokens"], 7);
+    assert_eq!(
+        value["cost"]["assessment"]["status"],
+        "estimated_upper_bound"
+    );
+    assert!(violations(&value).is_empty());
+}
+
+#[test]
+fn malformed_model_identity_is_not_priced_with_requested_model_rates() {
+    let usage = usage_evidence_fragment(100, 7);
+    let body = format!(
+        r#"{{"id":"chatcmpl-evidence","model":42,"choices":[{{"message":{{"role":"assistant","content":"answer"}},"finish_reason":"stop"}}],{usage}}}"#
+    );
+    let (_temp, root) = workspace();
+    let server = start_server("200 OK", body);
+    let args = live_args(&root, server.address, true);
+
+    let output = run_live(&args);
+
+    assert_eq!(output.status.code(), Some(1));
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["status"], "failed");
+    assert_eq!(value["outcome"]["kind"], "malformed_response");
+    assert!(value["provider"]["returned_model"].is_null());
     assert_eq!(
         value["cost"]["assessment"]["status"],
         "unknown_unsupported_model_identity"

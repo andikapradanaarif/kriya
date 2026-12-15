@@ -46,6 +46,15 @@ pub enum InputTokenBoundPolicy {
     SerializedRequestBytesV1,
 }
 
+/// The explicitly admitted testing or qualification scope for an input-token
+/// bound policy. Serialized-byte bounds are currently admitted only for
+/// controlled synthetic loopback tests, never as proof for an arbitrary
+/// external provider route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputTokenBoundQualification {
+    ControlledLoopbackTest,
+}
+
 /// A computed pre-dispatch input-token upper bound and its accounting basis.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct InputTokenUpperBound {
@@ -207,6 +216,11 @@ pub struct UsageObservation {
     pub completion_tokens: Option<u64>,
     pub reasoning_tokens: Option<u64>,
     pub total_tokens: Option<u64>,
+    /// Whether any usage field was present but had a malformed type or shape.
+    /// Valid counters remain available for resource enforcement, while this
+    /// marker prevents incomplete monetary evidence from being treated as a
+    /// trustworthy complete usage report.
+    pub contains_malformed_fields: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -398,7 +412,8 @@ fn assess_usage_cost_inner(
             .unwrap_or(true),
         _ => false,
     };
-    if cached_exceeds_prompt
+    if usage.contains_malformed_fields
+        || cached_exceeds_prompt
         || cache_write_exceeds_prompt
         || prompt_subclasses_exceed_prompt
         || reasoning_exceeds_completion
@@ -408,7 +423,8 @@ fn assess_usage_cost_inner(
             CostStatus::UnknownInconsistentUsage,
             None,
             violations,
-            "provider usage token classes are inconsistent, so cost is unknown".to_string(),
+            "provider usage is malformed or internally inconsistent, so cost is unknown"
+                .to_string(),
         );
     }
 

@@ -1,7 +1,8 @@
 use crate::accounting::{
     assess_usage_cost, assess_usage_cost_without_supported_pricing, reserve_request_cost,
     AccountingError, CostAssessment, CostAuthorization, CostReservation, CostStatus,
-    InputTokenBoundPolicy, InputTokenUpperBound, RateCard, ResourceCompliance, UsageObservation,
+    InputTokenBoundPolicy, InputTokenBoundQualification, InputTokenUpperBound, RateCard,
+    ResourceCompliance, UsageObservation,
 };
 use crate::context::{ContextError, ContextLimits, ContextPreview, ContextSnapshot};
 use crate::openai::{
@@ -38,6 +39,11 @@ pub enum AskFailure {
         computed_bound_tokens: u64,
         policy: InputTokenBoundPolicy,
     },
+    InputTokenBoundUnavailable {
+        policy: InputTokenBoundPolicy,
+        loopback_route: bool,
+        controlled_loopback_test: bool,
+    },
 }
 
 impl AskFailure {
@@ -63,6 +69,7 @@ impl AskFailure {
             Self::InputTokenCeilingBelowComputedBound { .. } => {
                 "input_token_ceiling_below_computed_bound"
             }
+            Self::InputTokenBoundUnavailable { .. } => "input_token_bound_unavailable",
         }
     }
 
@@ -106,6 +113,23 @@ impl fmt::Display for AskFailure {
                 f,
                 "approved input-token ceiling is {approved_tokens}, below the computed {computed_bound_tokens}-token upper bound established by policy {policy}; no billed request was sent"
             ),
+            Self::InputTokenBoundUnavailable {
+                policy,
+                loopback_route,
+                controlled_loopback_test,
+            } => {
+                if *loopback_route && !controlled_loopback_test {
+                    write!(
+                        f,
+                        "policy {policy} requires explicit controlled-loopback-test admission; a loopback address alone is not evidence that the service is synthetic or free; no provider request was sent"
+                    )
+                } else {
+                    write!(
+                        f,
+                        "a provider-specific input-token upper bound is unavailable for this external route; policy {policy} is qualified only for controlled synthetic loopback tests; no provider request was sent"
+                    )
+                }
+            }
         }
     }
 }
@@ -217,6 +241,7 @@ impl ProviderReport {
         metadata: &ProviderExchangeMetadata,
         config: &OpenAiCompatibleConfig,
         approved_data_class: &str,
+        max_output_tokens: u64,
     ) -> Self {
         Self {
             dialect: metadata.dialect.clone(),
@@ -232,7 +257,7 @@ impl ProviderReport {
             duration_ms: metadata.duration_ms,
             timeout_ms: config.timeout().as_millis() as u64,
             connect_timeout_ms: config.connect_timeout().as_millis() as u64,
-            max_output_tokens: config.max_output_tokens(),
+            max_output_tokens,
             stream: false,
             tools_included: false,
             approved_data_class: approved_data_class.to_string(),
@@ -266,24 +291,50 @@ pub struct AskReport {
     pub error: Option<AskErrorReport>,
 }
 
+/// Prepare one authorized live request and its coupled cost policy.
+///
+/// The authorized output-token ceiling is the single source for the serialized
+/// `max_completion_tokens` field and reservation. Input-bound qualification is
+/// validated before a dispatchable request is returned; the serialized-byte
+/// policy is currently admitted only for explicit controlled loopback tests.
 pub fn prepare_live_request(
     snapshot: &ContextSnapshot,
     config: &OpenAiCompatibleConfig,
     rates: &RateCard,
     authorization: CostAuthorization,
     input_bound_policy: InputTokenBoundPolicy,
+    input_bound_qualification: Option<InputTokenBoundQualification>,
     limits: &ContextLimits,
-) -> Result<(SerializedChatCompletionRequest, CostReservation), AskFailure> {
-    let serialized =
-        serialize_chat_completion_request(snapshot, config.model(), config.max_output_tokens())
-            .map_err(|error| AskFailure::RequestSerialization {
-                detail: error.to_string(),
-            })?;
+) -> Result<(SerializedChatCompletionRequest, LiveCostPolicy), AskFailure> {
+    let serialized = serialize_chat_completion_request(
+        snapshot,
+        config.model(),
+        authorization.max_output_tokens,
+    )
+    .map_err(|error| AskFailure::RequestSerialization {
+        detail: error.to_string(),
+    })?;
     if serialized.len() > limits.max_serialized_request_bytes {
         return Err(AskFailure::SerializedRequestTooLarge {
             limit: limits.max_serialized_request_bytes,
             actual: serialized.len(),
         });
+    }
+
+    match input_bound_policy {
+        InputTokenBoundPolicy::SerializedRequestBytesV1 => {
+            let controlled_loopback_test = matches!(
+                input_bound_qualification,
+                Some(InputTokenBoundQualification::ControlledLoopbackTest)
+            );
+            if !(config.endpoint_is_loopback() && controlled_loopback_test) {
+                return Err(AskFailure::InputTokenBoundUnavailable {
+                    policy: input_bound_policy,
+                    loopback_route: config.endpoint_is_loopback(),
+                    controlled_loopback_test,
+                });
+            }
+        }
     }
 
     let input_upper_bound = match input_bound_policy {
@@ -299,7 +350,13 @@ pub fn prepare_live_request(
         });
     }
     let reservation = reserve_request_cost(authorization, input_upper_bound, rates)?;
-    Ok((serialized, reservation))
+    Ok((
+        serialized,
+        LiveCostPolicy {
+            rates: rates.clone(),
+            reservation,
+        },
+    ))
 }
 
 pub fn measure_request_sizes(
@@ -401,8 +458,18 @@ pub fn dry_run_report(
 }
 
 pub struct LiveCostPolicy {
-    pub rates: RateCard,
-    pub reservation: CostReservation,
+    rates: RateCard,
+    reservation: CostReservation,
+}
+
+impl LiveCostPolicy {
+    pub fn rates(&self) -> &RateCard {
+        &self.rates
+    }
+
+    pub fn reservation(&self) -> &CostReservation {
+        &self.reservation
+    }
 }
 
 pub fn live_report(
@@ -415,11 +482,17 @@ pub fn live_report(
     approved_data_class: &str,
 ) -> AskReport {
     let LiveCostPolicy { rates, reservation } = cost_policy;
+    let max_output_tokens = reservation.output_token_ceiling;
     let assessment = cost_assessment_for_exchange(&exchange, &rates, &reservation);
     let status = final_operational_status(&exchange.outcome, &assessment);
     let usage = exchange.usage;
     let outcome = exchange.outcome;
-    let provider = ProviderReport::new(&exchange.metadata, config, approved_data_class);
+    let provider = ProviderReport::new(
+        &exchange.metadata,
+        config,
+        approved_data_class,
+        max_output_tokens,
+    );
     let dispatch_attempts = provider.dispatch_attempts;
 
     AskReport {
@@ -440,7 +513,7 @@ pub fn live_report(
             reservation: Some(reservation),
             assessment,
             input_token_ceiling_basis:
-                "owner-selected serialized-byte bound policy admits only requests at or below the computed upper bound; applicability to the provider/model is an owner authorization premise, not tokenizer verification"
+                "exact serialized request bytes were used as the pre-dispatch input-token upper bound solely under explicit controlled synthetic loopback-test admission; this is not provider-qualified tokenizer or billing evidence for external use"
                     .to_string(),
             currency_unit: "micro_usd".to_string(),
         },
@@ -464,11 +537,9 @@ fn cost_assessment_for_exchange(
     ) {
         return CostAssessment::unresolved_remote_use();
     }
-    if matches!(
-        exchange.outcome,
-        AskProviderOutcome::MissingModelIdentity
-            | AskProviderOutcome::UnexpectedModelIdentity { .. }
-    ) {
+    let requested_model_supports_pricing = exchange.metadata.returned_model.as_deref()
+        == Some(exchange.metadata.requested_model.as_str());
+    if exchange.usage.is_some() && !requested_model_supports_pricing {
         return assess_usage_cost_without_supported_pricing(exchange.usage.as_ref(), reservation);
     }
     assess_usage_cost(exchange.usage.as_ref(), Some(rates), reservation)

@@ -1,7 +1,11 @@
+use kriya::accounting::{
+    CostAuthorization, InputTokenBoundPolicy, InputTokenBoundQualification, RateCard,
+};
+use kriya::ask::prepare_live_request;
 use kriya::context::{build_context_snapshot, ContextLimits, ContextSnapshot};
 use kriya::openai::{
-    invoke_openai_chat_completion, serialize_chat_completion_request, AskProviderOutcome,
-    OpenAiCompatibleConfig, ProviderConfigError,
+    invoke_openai_chat_completion, AskProviderOutcome, OpenAiCompatibleConfig, ProviderConfigError,
+    SerializedChatCompletionRequest,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -55,10 +59,36 @@ fn config(address: SocketAddr, max_response_bytes: usize) -> OpenAiCompatibleCon
         KEY,
         Duration::from_secs(2),
         Duration::from_millis(250),
-        16,
         max_response_bytes,
     )
     .unwrap()
+}
+
+fn prepared_loopback_request(
+    snapshot: &ContextSnapshot,
+    config: &OpenAiCompatibleConfig,
+) -> SerializedChatCompletionRequest {
+    let rates = RateCard {
+        input_usd_micros_per_million_tokens: 0,
+        cached_input_usd_micros_per_million_tokens: None,
+        output_usd_micros_per_million_tokens: 0,
+    };
+    let authorization = CostAuthorization {
+        approved_max_input_tokens: 100_000,
+        max_output_tokens: 16,
+        max_cost_usd_micros: 100_000,
+    };
+    prepare_live_request(
+        snapshot,
+        config,
+        &rates,
+        authorization,
+        InputTokenBoundPolicy::SerializedRequestBytesV1,
+        Some(InputTokenBoundQualification::ControlledLoopbackTest),
+        &ContextLimits::default(),
+    )
+    .unwrap()
+    .0
 }
 
 async fn read_one_request(stream: &mut TcpStream) -> CapturedRequest {
@@ -173,8 +203,7 @@ async fn invoke_with_body(
     let workspace = snapshot();
     let (address, count, server) = spawn_response_server(status_line, body).await;
     let config = config(address, max_response_bytes);
-    let serialized =
-        serialize_chat_completion_request(&workspace.snapshot, config.model(), 16).unwrap();
+    let serialized = prepared_loopback_request(&workspace.snapshot, &config);
     let exchange = invoke_openai_chat_completion(&config, serialized, std::future::pending()).await;
     let captured = server.await.unwrap();
     (exchange, captured, count, workspace)
@@ -368,12 +397,10 @@ async fn timeout_while_awaiting_response_is_terminal_and_single_request() {
         KEY,
         Duration::from_millis(80),
         Duration::from_millis(30),
-        16,
         16 * 1024,
     )
     .unwrap();
-    let serialized =
-        serialize_chat_completion_request(&workspace.snapshot, config.model(), 16).unwrap();
+    let serialized = prepared_loopback_request(&workspace.snapshot, &config);
     let exchange = invoke_openai_chat_completion(&config, serialized, std::future::pending()).await;
 
     assert!(matches!(
@@ -404,8 +431,7 @@ async fn cancellation_drops_the_inflight_request_and_starts_no_followup() {
     });
 
     let config = config(address, 16 * 1024);
-    let serialized =
-        serialize_chat_completion_request(&workspace.snapshot, config.model(), 16).unwrap();
+    let serialized = prepared_loopback_request(&workspace.snapshot, &config);
     let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
     let invocation = tokio::spawn(async move {
         invoke_openai_chat_completion(&config, serialized, async move {
@@ -433,7 +459,6 @@ fn provider_route_validation_rejects_credential_or_plain_remote_http_urls() {
             KEY,
             Duration::from_secs(1),
             Duration::from_millis(100),
-            1,
             1024,
         )
         .unwrap_err(),
@@ -446,7 +471,6 @@ fn provider_route_validation_rejects_credential_or_plain_remote_http_urls() {
             KEY,
             Duration::from_secs(1),
             Duration::from_millis(100),
-            1,
             1024,
         )
         .unwrap_err(),
@@ -459,7 +483,6 @@ fn provider_route_validation_rejects_credential_or_plain_remote_http_urls() {
             KEY,
             Duration::from_secs(1),
             Duration::from_millis(100),
-            1,
             1024,
         )
         .unwrap_err(),
@@ -525,4 +548,143 @@ async fn missing_or_unexpected_returned_model_is_not_accepted_as_requested_model
     let exact = success_body("identity exact");
     let (exchange, _, _, _) = invoke_with_body(exact, "200 OK", 16 * 1024).await;
     assert!(exchange.outcome.is_answer());
+}
+
+fn usage_fragment(prompt_tokens: u64, completion_tokens: u64) -> String {
+    format!(
+        r#""usage":{{"prompt_tokens":{prompt_tokens},"completion_tokens":{completion_tokens},"total_tokens":{}}}"#,
+        prompt_tokens + completion_tokens
+    )
+}
+
+fn outcome_kind(outcome: &AskProviderOutcome) -> &'static str {
+    match outcome {
+        AskProviderOutcome::Answer { .. } => "answer",
+        AskProviderOutcome::Refusal { .. } => "refusal",
+        AskProviderOutcome::Truncated { .. } => "truncated",
+        AskProviderOutcome::EmptyAnswer => "empty_answer",
+        AskProviderOutcome::UnexpectedToolCall => "unexpected_tool_call",
+        AskProviderOutcome::MissingModelIdentity => "missing_model_identity",
+        AskProviderOutcome::UnexpectedModelIdentity { .. } => "unexpected_model_identity",
+        AskProviderOutcome::MalformedResponse { .. } => "malformed_response",
+        AskProviderOutcome::UnsupportedResponseShape { .. } => "unsupported_response_shape",
+        AskProviderOutcome::RedirectRejected { .. } => "redirect_rejected",
+        AskProviderOutcome::RateLimited { .. } => "rate_limited",
+        AskProviderOutcome::AuthenticationFailure { .. } => "authentication_failure",
+        AskProviderOutcome::ProviderFailure { .. } => "provider_failure",
+        AskProviderOutcome::TransportFailure { .. } => "transport_failure",
+        AskProviderOutcome::Timeout { .. } => "timeout",
+        AskProviderOutcome::Cancelled => "cancelled",
+        AskProviderOutcome::OversizedResponse { .. } => "oversized_response",
+    }
+}
+
+#[tokio::test]
+async fn valid_usage_and_metadata_survive_independent_answer_failures() {
+    let usage = usage_fragment(100, 17);
+    let cases = [
+        (
+            "missing message",
+            format!(
+                r#"{{"id":"chatcmpl-evidence","model":"loopback-model","choices":[{{"finish_reason":"stop"}}],{usage}}}"#
+            ),
+            "malformed_response",
+            Some("stop"),
+        ),
+        (
+            "invalid choices",
+            format!(
+                r#"{{"id":"chatcmpl-evidence","model":"loopback-model","choices":{{}}, {usage}}}"#
+            ),
+            "malformed_response",
+            None,
+        ),
+        (
+            "malformed response id",
+            format!(
+                r#"{{"id":42,"model":"loopback-model","choices":[{{"message":{{"role":"assistant","content":"answer"}},"finish_reason":"stop"}}],{usage}}}"#
+            ),
+            "malformed_response",
+            Some("stop"),
+        ),
+        (
+            "invalid finish reason type",
+            format!(
+                r#"{{"id":"chatcmpl-evidence","model":"loopback-model","choices":[{{"message":{{"role":"assistant","content":"answer"}},"finish_reason":42}}],{usage}}}"#
+            ),
+            "malformed_response",
+            None,
+        ),
+        (
+            "unsupported content",
+            format!(
+                r#"{{"id":"chatcmpl-evidence","model":"loopback-model","choices":[{{"message":{{"role":"assistant","content":[{{"type":"text","text":"answer"}}]}},"finish_reason":"stop"}}],{usage}}}"#
+            ),
+            "unsupported_response_shape",
+            Some("stop"),
+        ),
+        (
+            "unexpected tool call",
+            format!(
+                r#"{{"id":"chatcmpl-evidence","model":"loopback-model","choices":[{{"message":{{"role":"assistant","content":"text","tool_calls":[{{"id":"call"}}]}},"finish_reason":"stop"}}],{usage}}}"#
+            ),
+            "unexpected_tool_call",
+            Some("stop"),
+        ),
+    ];
+
+    for (name, body, expected_kind, expected_finish) in cases {
+        let (exchange, _, _, _) = invoke_with_body(body, "200 OK", 16 * 1024).await;
+        assert_eq!(
+            outcome_kind(&exchange.outcome),
+            expected_kind,
+            "{name}: unexpected outcome"
+        );
+        let usage = exchange
+            .usage
+            .unwrap_or_else(|| panic!("{name}: usage evidence was discarded"));
+        assert_eq!(usage.prompt_tokens, Some(100), "{name}: prompt evidence");
+        assert_eq!(
+            usage.completion_tokens,
+            Some(17),
+            "{name}: completion evidence"
+        );
+        assert_eq!(
+            exchange.metadata.returned_model.as_deref(),
+            Some("loopback-model"),
+            "{name}: returned model evidence"
+        );
+        assert_eq!(
+            exchange.metadata.finish_reason.as_deref(),
+            expected_finish,
+            "{name}: finish reason evidence"
+        );
+    }
+}
+
+#[tokio::test]
+async fn malformed_usage_details_do_not_discard_valid_top_level_counters() {
+    let body = r#"{"model":"loopback-model","choices":[{"message":{"role":"assistant","content":"answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":17,"total_tokens":117,"prompt_tokens_details":{"cached_tokens":"malformed"}}}"#.to_string();
+    let (exchange, _, _, _) = invoke_with_body(body, "200 OK", 16 * 1024).await;
+
+    let usage = exchange
+        .usage
+        .expect("valid top-level usage counters must survive malformed details");
+    assert_eq!(usage.prompt_tokens, Some(100));
+    assert_eq!(usage.completion_tokens, Some(17));
+    assert_eq!(usage.total_tokens, Some(117));
+    assert_eq!(usage.cached_input_tokens, None);
+    assert!(usage.contains_malformed_fields);
+}
+
+#[tokio::test]
+async fn completely_malformed_json_has_no_manufactured_usage_evidence() {
+    let (exchange, _, _, _) = invoke_with_body("{".to_string(), "200 OK", 16 * 1024).await;
+
+    assert!(matches!(
+        exchange.outcome,
+        AskProviderOutcome::MalformedResponse { .. }
+    ));
+    assert!(exchange.usage.is_none());
+    assert_eq!(exchange.metadata.returned_model, None);
 }

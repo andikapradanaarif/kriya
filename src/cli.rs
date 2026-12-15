@@ -1,4 +1,6 @@
-use crate::accounting::{CostAuthorization, InputTokenBoundPolicy, RateCard};
+use crate::accounting::{
+    CostAuthorization, InputTokenBoundPolicy, InputTokenBoundQualification, RateCard,
+};
 use crate::ask::{
     dry_run_report, failure_report, live_report, live_size_report, measure_request_sizes,
     operational_exit_code, prepare_live_request, render_ask_human, AskFailure, AskMode, AskReport,
@@ -124,9 +126,14 @@ struct AskArgs {
     approved_max_input_tokens: Option<u64>,
 
     /// Owner-attested policy used to establish a pre-dispatch input-token upper bound.
-    /// serialized-request-bytes-v1 conservatively uses exact serialized request bytes and is not universal tokenizer evidence.
+    /// serialized-request-bytes-v1 uses exact serialized request bytes and is admitted only for controlled loopback tests.
     #[arg(long, value_enum)]
     input_token_bound_policy: Option<InputTokenBoundPolicyArg>,
+
+    /// Explicitly admit the serialized-byte input bound for a controlled synthetic loopback provider test.
+    /// This is not a provider qualification override and is rejected for non-loopback routes.
+    #[arg(long)]
+    controlled_loopback_test: bool,
 
     /// Maximum authorized spend in integer micro-USD.
     #[arg(long)]
@@ -353,7 +360,6 @@ fn prepare_ask(args: &AskArgs, limits: &ContextLimits) -> Result<AskPlan, AskFai
         api_key,
         Duration::from_millis(timeout_ms),
         Duration::from_millis(connect_timeout_ms),
-        max_output_tokens,
         limits.max_response_bytes,
     )?;
     let rates = RateCard {
@@ -367,15 +373,16 @@ fn prepare_ask(args: &AskArgs, limits: &ContextLimits) -> Result<AskPlan, AskFai
         max_output_tokens,
         max_cost_usd_micros,
     };
-    let (serialized, reservation) = prepare_live_request(
+    let (serialized, cost_policy) = prepare_live_request(
         &snapshot,
         &config,
         &rates,
         authorization,
         input_bound_policy,
+        args.controlled_loopback_test
+            .then_some(InputTokenBoundQualification::ControlledLoopbackTest),
         limits,
     )?;
-    let cost_policy = crate::ask::LiveCostPolicy { rates, reservation };
     let sizes = live_size_report(&serialized, &snapshot, config.model());
 
     Ok(AskPlan::Live(Box::new(LiveAskPlan {
@@ -455,7 +462,8 @@ fn input_failure_exit_code(failure: &AskFailure) -> ExitCode {
         | AskFailure::ProviderConfig(_)
         | AskFailure::Accounting(_)
         | AskFailure::SerializedRequestTooLarge { .. }
-        | AskFailure::InputTokenCeilingBelowComputedBound { .. } => ExitCode::from(4),
+        | AskFailure::InputTokenCeilingBelowComputedBound { .. }
+        | AskFailure::InputTokenBoundUnavailable { .. } => ExitCode::from(4),
         AskFailure::RequestSerialization { .. } => ExitCode::FAILURE,
     }
 }

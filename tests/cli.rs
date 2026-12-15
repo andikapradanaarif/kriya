@@ -64,6 +64,7 @@ fn ask_help_describes_the_read_only_workflow() {
     assert!(text.contains("--authorize-live"));
     assert!(text.contains("--approved-max-input-tokens"));
     assert!(text.contains("--input-token-bound-policy"));
+    assert!(text.contains("--controlled-loopback-test"));
 }
 
 #[test]
