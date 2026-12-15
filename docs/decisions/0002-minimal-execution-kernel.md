@@ -5,19 +5,19 @@
 
 ## Context
 
-Freehand combines multiple treatments, and the [evidence matrix](../research.md) also shows losses on some affordable models. It does not establish that any individual prompt, tool or context mechanism is universally superior. A coding-agent harness still needs a baseline execution contract before memory or assistance experiments can be interpreted.
+[Freehand v2, Tables 7–8](https://arxiv.org/html/2612.02442v2) combines multiple treatments, and the [evidence matrix](../research.md#model-interface-and-execution) also shows losses on some affordable models. It does not establish that any individual prompt, tool or context mechanism is universally superior. A coding-agent harness still needs a baseline execution contract before memory or assistance experiments can be interpreted.
 
 ## Decision
 
 Begin with one serial controller, one general action, one final response, typed stop reasons, independent checks and an append-only operational record. Keep the model outside the authority boundary. Hold the provider, controller and sandbox fixed when changing tool definitions. Run model actions in a disposable isolated workspace and verify a frozen final candidate rather than trusting reported success. See the [execution contract](../architecture.md).
 
-The initial operational record is a versioned JSON-lines journal plus content-addressed immutable artifacts, not SQLite. Define the schemas and replay invariants first, with atomic sealing or quarantine of damaged tails. Adopt SQLite only when relational querying, transactional multi-table invariants or operational evidence justify the dependency.
+Propose a versioned JSON-lines journal plus immutable content-addressed artifacts for the single-writer fixture. Follow the [commit and recovery order](../architecture.md#durable-observations). Test interruptions before admitting real effects. No storage engine can atomically commit an external execution with its local record.
 
 ## Alternatives considered
 
 - **A richer tool framework at the start.** Rejected because it multiplies confounds and implementation cost before the first controlled measurement.
 - **Direct host execution.** Rejected for untrusted model actions because accidental or malicious edits can affect the user's repository.
-- **SQLite as the first journal.** Deferred because one append-only event stream has simpler crash-ordering semantics; SQLite remains available if relational requirements emerge.
+- **SQLite as the first journal.** Deferred for an inspectable single stream, not because files are inherently safer. [SQLite transactions](https://www.sqlite.org/atomiccommit.html) can commit related rows together, but external artifacts still need ordered installation. Prefer SQLite if file recovery cannot stay small and testable or transactional queries become necessary.
 - **Multiple crates or a plugin architecture.** Deferred until independently stable boundaries exist.
 
 ## Consequences
@@ -31,4 +31,4 @@ The small interface is a baseline, not a winner. The separate controller and dis
 - An isolation backend cannot meet the mandatory boundary, in which case live execution stops rather than weakening the boundary.
 - A second stable consumer demonstrates duplication that justifies a shared crate or broader abstraction.
 
-Isolation, cancellation, authority and explicit verification remain mandatory for every arm. Edit helpers, advisors and graph schedulers remain deferred.
+The baseline has zero discretionary interventions. Isolation, permissions, cancellation, resource ceilings, required approvals and declared verification obligations remain mandatory in every arm. An optional verification reminder is not a required check. Evaluate an edit helper against the single action using [comparison A](../evaluation.md#ordered-experiments) before adoption; local validation is pending.

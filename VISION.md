@@ -16,7 +16,7 @@ Kriya should support independent model selection, affordable and frontier models
 
 The model controls strategy and attention inside a bounded task envelope. The user retains authority over product intent, significant scope changes, destructive or irreversible actions, important architectural decisions, publication, and spending. Enforcement must not depend on model goodwill or capability.
 
-Start with minimal discretionary assistance. Add an intervention only when human authority is required, a runtime constraint must be enforced, or controlled evidence supports it for the applicable model and task. Every intervention must be individually enableable, disableable, versioned, measurable, reversible, and eligible for retirement.
+Start with observation and zero discretionary interventions. Observation records behavior without changing execution. Interventions are optional assistance: test each against no assistance and retain it only where controlled evidence supports it. Version, measure and retire each independently. Required human approvals and runtime constraints are enforcement, not interventions; they apply even to the most capable model.
 
 ## Success criteria
 
@@ -29,7 +29,7 @@ Measure these separately:
 - memory retrieval, admission, use, correction, revocation, counterexamples, and harm on unrelated tasks;
 - uncertainty, missing evidence, infrastructure failures, and negative results.
 
-A successful early experiment produces a reviewable change set, the evidence for it, outstanding risks, exact cost accounting, and an option to continue later. It does not need feature parity with commercial agents.
+A successful early experiment produces a reviewable change set, the evidence for it, outstanding risks and a usage report distinguishing known costs from unknown charges. Explicit session continuation follows in M2. It does not need feature parity with commercial agents.
 
 ## Responsibilities
 

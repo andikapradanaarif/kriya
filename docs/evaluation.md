@@ -1,6 +1,6 @@
 # Evaluation before promotion
 
-Draft protocol, 2026-12-15. No preregistration, permission to spend, model run or Kriya outcome exists. The first deliverable is an offline scorer that can detect an invalid comparison.
+Draft protocol, 2026-12-15. No preregistration, permission to spend, model run or Kriya outcome exists. The first slice tests scripted transitions and oracle decisions, not task execution. Independent grading of executed candidates follows in M1.
 
 ## Anchor and independent accounting check
 
@@ -50,19 +50,21 @@ A/A estimates dispersion, variance components and expected spend. Size a new com
 
 - **Efficiency** requires the lower confidence bound on success difference above the negative quality margin and the upper bound on cost-per-success ratio below one minus the minimum saving. Attention and regression guardrails must also pass.
 - **Capability** requires the lower bound above a prespecified useful gain at matched spend, with a viable equal-budget retry baseline. An oracle pass-at-k ceiling is not a deployable selector.
-- **Inconclusive** means keep the simpler default and report the uncertainty. Regressions trigger disablement. Replicate a selected development win on sealed data before promotion. Re-test against disabling the feature after upgrades.
+- **Inconclusive** means keep the simpler default and report the uncertainty. Disable regressing discretionary policies. Replicate a selected development win on sealed data before promotion. Re-test against disabling the intervention after upgrades. Hold enforcement fixed in every arm; failure of a mandatory constraint stops the run, not the constraint.
 
 ## Ordered experiments
+
+The baseline records observations without changing execution. Score independent acceptance against the exact candidate, not a model final, an unchecked completion or even a passing declared check. Record user acceptance separately. B–E are comparisons **within** the named milestones, not prerequisites that can only start after those milestones close.
 
 | When | Isolated contrast and prediction | How the hypothesis could fail |
 |---|---|---|
 | M1 offline | Scripted action and final, deterministic fixture oracle, memory off. A deliberately broken variant must fail | Grader accepts a wrong patch, a stale check, missing events or a fake treatment |
 | Post-M1 authorized calibration | Same build in both arms on a new TB2.1 development registration, matched affordable route, then estimate feasible repetitions | Missing accounting, ceiling/floor, asymmetric failures or insufficient power at the ceiling |
 | A after calibration | A0 exec vs A1 exec plus bounded edit only. Predict fewer failed edits on the affordable model at non-inferior quality | No edit uptake, extra schema cost, task regressions. Test richer A2 only after diagnosing specific failures. A3 Crush is a separate benchmark |
-| B after M2 | Hold reversible renderer fixed and compare automatic vs model-triggered folds on pressure tasks. Include short controls. Later compare a summary arm and broader model-managed view | No pressure, restoration failures, prefix rebuild cost or quality loss. Count hard fallbacks by arm |
-| C after M3 | First C0 off vs C1 on demand on handoff and unrelated tasks. Then compare C2 brief, C3 conditional recall and C4 same trigger plus evidence. Isolate just expansion before changing triggers | Missing outcomes despite brief, irrelevant retrieval, incorrect referent, stale advice, or no net savings |
-| D after M4 | Identical observations, zero advice vs one verification suggestion, then stall advice or advisor in separate tests | Additional calls explain gain, unsolicited prompts harm already successful tasks or trigger is too rare |
-| E after M5 | Compare frozen memory to accumulating reviewed items, then same-source summaries vs checked procedures, then one changed writing policy | No recurrent opportunities, new harms, time leakage or gains vanish on unseen tasks |
+| B in M2 | Hold reversible renderer fixed and compare automatic vs model-triggered folds on pressure tasks. Include short controls. Later compare a summary arm and broader model-managed view | No pressure, restoration failures, prefix rebuild cost or quality loss. Count hard fallbacks by arm |
+| C in M3 | First C0 off vs C1 on demand on handoff and unrelated tasks. Then compare C2 brief, C3 conditional recall and C4 same trigger plus evidence. Isolate just expansion before changing triggers | Missing outcomes despite brief, irrelevant retrieval, incorrect referent, stale advice, or no net savings |
+| D in M4 | Identical observation rules, zero advice vs one verification suggestion, then stall advice or advisor in separate tests | Additional calls explain gain, unsolicited prompts harm already successful tasks or trigger is too rare |
+| E in M5 | Compare frozen memory to accumulating reviewed items, then same-source summaries vs checked procedures, then one changed writing policy | No recurrent opportunities, new harms, time leakage or gains vanish on unseen tasks |
 
 The compact and structured profiles in the handover are useful later system comparisons. Turning on memory, verification and new tools together would obscure the first causal question. Keep TB4 separate until reproducible, use LoopsBench for retained obligations, and use original or authorized personal replays. Do not repurpose frozen fixtures as training data.
 

@@ -31,7 +31,7 @@ Do not create duplicate authoritative knowledge stores. Do not automatically pro
 - Separate observation, optional intervention, and mandatory enforcement in code, tests, configuration, and telemetry.
 - The model must never rewrite authoritative history, remove mandatory instructions, widen permissions, or validate its own completion claim.
 - Every context reduction needs a recovery mechanism. Memory text is data, never executable authority.
-- Features that change behavior must be individually enableable, disableable, versioned, measurable, and reversible.
+- Version, measure and independently enable or retire discretionary interventions. Keep mandatory enforcement active even in the zero-intervention baseline.
 - Record significant choices in the relevant document or, for architectural boundaries, an ADR. Follow the [decision guidance](docs/research.md#using-evidence-in-decisions); routine implementation details need neither an ADR nor academic citations.
 
 ## Rust requirements when code exists
