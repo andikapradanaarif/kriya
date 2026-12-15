@@ -29,6 +29,8 @@ Revisit each row when measurements or operational failures show that its simplif
 
 For M1 propose one JSON-lines event file per run plus immutable artifacts for binary or oversized output. The [commit order](#durable-observations) applies before any real dispatch; the first scripted slice tests the same ordering in memory.
 
+The implemented PR #2 controller clones the complete in-memory turn history for each provider request, and the scripted provider clones that request again for inspection. This is acceptable for the tiny bounded demo but makes cumulative copying and retention grow quadratically with transcript length. Revisit the representation before long-running live sessions, large observations, durable journaling or derived context projection, or when memory or latency measurements show a cost; do not add shared persistent collections prematurely.
+
 ### Provider contract
 
 Input is an ordered list of role-tagged parts, tool schemas, a context reserve, explicit settings and request ID. Output is one of `Action(call_id, exec)`, `Final(text)`, `Refusal`, `Truncated` or a typed failure, with metering and provider finish reason. Keep opaque provider continuation fields when required. Reject unsupported role mappings, partial arguments, duplicate IDs, ambiguous mixed final/action messages and multiple calls atomically. No implicit retry, provider switching or text-to-shell fallback.
@@ -58,6 +60,8 @@ Serialize stop and dispatch decisions. Recheck cancellation, limits and authorit
 Keep completion vocabulary independent. `model_final` is a request to finish. `controller_terminal` closes admission permanently. `action_settled` accounts for a specific attempt, not necessarily a successful one. `checks_passed` requires at least one declared check and every obligation passing for the frozen candidate. With none declared, completion is **unchecked**. `independently_accepted` requires a separate grader verdict on that candidate. `user_accepted` requires user review. Do not infer acceptance from any earlier event.
 
 **Conservative verification.** Treat every command as potentially mutating, even on failure. Advance the workspace generation after each attempt. Quiesce the worker before freezing; if writers remain or the snapshot is uncertain, stop without a verified result. Reconstruct the exported changes against the pinned initial manifest in an empty workspace. Require an exact match of paths, file bytes and supported mode bits with the frozen candidate before grading. Run each required check once in a fresh isolated copy with pinned environment, working directory, check definition and timeout. Keep the grader and fixtures outside the worker's writable tree. Bind evidence to generation, candidate digest and check configuration. A later edit invalidates it. Never substitute model prose, a shell exit or a stale result. Optional verification suggestions are a separate experiment.
+
+The implemented offline oracle uses the smallest conservative approximation of that rule: the applicable check observation must be produced by the last settled action. Any later general action, including an unsuccessful or timed-out action, invalidates earlier check evidence; a fresh passing check can establish simulated success again. This does not prove that an action mutated anything, does not bind evidence to candidate bytes, and remains explicitly simulated until snapshots, frozen candidates and isolated checks exist.
 
 ## Authority and isolation
 

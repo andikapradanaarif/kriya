@@ -6,9 +6,11 @@ benchmark repository.
 
 The candidate script is `candidate/range_window.sh`. It should print every
 nonnegative integer in an inclusive start/end range, one per line. A reversed
-range is a valid empty range and must produce no values. Invalid arguments must print a
-usage error to stderr and exit with status 2; that behavior is the unrelated
-passing control.
+range is a valid empty range and must produce no values. Invalid arguments are
+required to print a usage error to stderr and exit with status 2. In this
+offline slice, however, the simulated oracle control encodes and checks only
+`exit=2`; it does not prove the stderr usage text. The stderr assertion remains
+a requirement for the future real isolated fixture and oracle.
 
 The trusted oracle material is under `oracle/`, outside the candidate file
 tree. The expected observation files use this strict text format:

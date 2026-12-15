@@ -55,6 +55,7 @@ Implemented today:
 - a deterministic scripted provider;
 - a counting fake executor that treats command strings as inert data;
 - an original POSIX-shell range-boundary fixture and strict oracle tests over predefined observations;
+- conservative simulated verification that treats later general actions as invalidating earlier check evidence;
 - human-readable and schema-versioned JSON demonstration output.
 
 Not implemented:
@@ -70,7 +71,7 @@ The demo proves controller mechanics only. It does not establish autonomous codi
 
 ## Build and run
 
-Use a stable Rust toolchain. The implementation was developed with Rust 1.100.0.
+Use a stable Rust toolchain. `Cargo.toml` declares Rust 1.85 as the minimum because resolved Windows-specific transitive dependencies declare that requirement; Unix-only dependency metadata is lower. The implementation was developed and verified locally with Rust 1.100.0 on macOS. Cross-platform builds are not yet validated.
 
 ```sh
 cargo build
