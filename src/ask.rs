@@ -354,23 +354,28 @@ pub fn dry_run_report(
     }
 }
 
+pub struct LiveCostPolicy {
+    pub rates: RateCard,
+    pub reservation: CostReservation,
+}
+
 pub fn live_report(
     preview: ContextPreview,
     sizes: AskSizeReport,
     limits: ContextLimits,
     config: &OpenAiCompatibleConfig,
-    rates: &RateCard,
-    reservation: CostReservation,
+    cost_policy: LiveCostPolicy,
     exchange: ProviderExchange,
     approved_data_class: &str,
 ) -> AskReport {
+    let LiveCostPolicy { rates, reservation } = cost_policy;
     let status = match &exchange.outcome {
         AskProviderOutcome::Answer { .. } => AskStatus::Answer,
         AskProviderOutcome::Refusal { .. } => AskStatus::Refusal,
         AskProviderOutcome::Truncated { .. } => AskStatus::Truncated,
         _ => AskStatus::Failed,
     };
-    let assessment = cost_assessment_for_exchange(&exchange, rates, &reservation);
+    let assessment = cost_assessment_for_exchange(&exchange, &rates, &reservation);
     let usage = exchange.usage;
     let outcome = exchange.outcome;
     let provider = ProviderReport::new(&exchange.metadata, config, approved_data_class);
@@ -390,7 +395,7 @@ pub fn live_report(
         usage,
         cost: CostReport {
             pricing_policy_version: "kriya.cli-rate-card.v1".to_string(),
-            rate_card: Some(rates.clone()),
+            rate_card: Some(rates),
             reservation: Some(reservation),
             assessment,
             input_token_ceiling_basis:

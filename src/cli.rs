@@ -188,8 +188,7 @@ fn run_ask_command(args: AskArgs) -> ExitCode {
                 sizes,
                 limits,
                 config,
-                rates,
-                reservation,
+                cost_policy,
                 serialized,
                 approved_data_class,
             } = *plan;
@@ -215,8 +214,7 @@ fn run_ask_command(args: AskArgs) -> ExitCode {
                 sizes,
                 limits,
                 &config,
-                &rates,
-                reservation,
+                cost_policy,
                 exchange,
                 &approved_data_class,
             );
@@ -245,8 +243,7 @@ struct LiveAskPlan {
     sizes: crate::ask::AskSizeReport,
     limits: ContextLimits,
     config: OpenAiCompatibleConfig,
-    rates: RateCard,
-    reservation: crate::accounting::CostReservation,
+    cost_policy: crate::ask::LiveCostPolicy,
     serialized: crate::openai::SerializedChatCompletionRequest,
     approved_data_class: String,
 }
@@ -270,7 +267,7 @@ fn prepare_ask(args: &AskArgs, limits: &ContextLimits) -> Result<AskPlan, AskFai
         let sizes = measure_request_sizes(
             &snapshot,
             args.model.as_deref(),
-            args.max_output_tokens.or(Some(2_048)).unwrap(),
+            args.max_output_tokens.unwrap_or(2_048),
             limits,
         )?;
         return Ok(AskPlan::Dry(Box::new(dry_run_report(
@@ -345,6 +342,7 @@ fn prepare_ask(args: &AskArgs, limits: &ContextLimits) -> Result<AskPlan, AskFai
     };
     let (serialized, reservation) =
         prepare_live_request(&snapshot, &config, &rates, authorization, limits)?;
+    let cost_policy = crate::ask::LiveCostPolicy { rates, reservation };
     let sizes = live_size_report(&serialized, &snapshot, config.model());
 
     Ok(AskPlan::Live(Box::new(LiveAskPlan {
@@ -352,8 +350,7 @@ fn prepare_ask(args: &AskArgs, limits: &ContextLimits) -> Result<AskPlan, AskFai
         sizes,
         limits: limits.clone(),
         config,
-        rates,
-        reservation,
+        cost_policy,
         serialized,
         approved_data_class,
     })))
