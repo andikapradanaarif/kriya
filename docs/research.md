@@ -1,6 +1,6 @@
 # What the evidence supports
 
-Review date 2026-12-15. The arXiv API was checked on that date and returned each cited version as the current latest version for all 25 studies. These are author reports in preprints. No peer-review status, independent reproduction or transfer to Kriya is assumed. The comparisons below come from methods, tables and appendices. Where no interval is given, treat the selected contrast as descriptive. “pp” means percentage points. Milestone prefixes indicate the first proposed point at which to test an idea; they are priorities, not commitments.
+Review date 2026-12-15. The arXiv API returned the cited versions as the latest for the 25 studies reviewed in the [evidence matrix](#evidence-matrix). These are author reports in preprints. No peer-review status, independent reproduction or transfer to Kriya is assumed. The comparisons below come from methods, tables and appendices. Where no interval is given, treat the selected contrast as descriptive. “pp” means percentage points. Milestone prefixes indicate when to consider testing each idea. The [Ganesh reading list](#ganesh-sources-for-memory-decisions) tracks additional sources separately.
 
 ## Two studies that change the design
 
@@ -31,7 +31,7 @@ Table 1 trains per benchmark. Its 8.6-point advantage over UniversalRAG combines
 
 ## Evidence matrix
 
-Each row links directly to the version examined. Model lists identify the relevant comparisons. Reproduction proposals are narrower Kriya tests.
+Each row links to the version examined. Model lists identify the relevant comparisons. M1 establishes the offline plumbing; live tool comparisons and provider cost measurements require [post-kernel calibration](roadmap.md#work-packages-in-dependency-order), and resume starts in M2. The arXiv records report main-track acceptance for ECLoop (AAAI 2027) and workshop acceptance for REM and Over-engineering. This review concerns the linked versions, not separately evaluated proceedings editions.
 
 ### Model interface and execution
 
@@ -75,3 +75,34 @@ Each row links directly to the version examined. Model lists identify the releva
 | [HarnessDev v1, Table 6](https://arxiv.org/html/2609.01437v1) Does a revision travel? | Separate creator from executor, freeze before 630 SWE Pro tasks | Gemini 3.1 Pro, Opus 4.8, Qwen, DeepSeek V4 Pro, GPT-5.5 | Five self-executor held-out gains +1.43 to +4.44 pp. Three of four other creators lose with fixed Gemini, down to −10.32 pp | Nine lineages, executor changes, descriptive | M6 require model-specific replication and retirement tests |
 
 The December work sharpens two choices. A cheap instruction can have opposite effects on two models, and a verified procedure can beat no memory while failing to separate from a simple summary. Neither justifies a universal policy. This is a targeted review, not a systematic search or a finding that no contrary work exists.
+
+## Using evidence in decisions
+
+For a significant design or behavior change, use the existing proposal or ADR:
+
+- **Context:** State the problem and the binding user or runtime requirements. Separate repository observations from research claims. For relevant research, cite the primary version and section or table, the comparison actually tested, models, tasks, environment and outcome. Include contrary results and limits on transfer.
+- **Decision and alternatives:** Compare the proposal with the simplest viable baseline. Explain what the evidence justifies and what remains a hypothesis. A requirement can justify an invariant without a paper.
+- **Revisit when:** Link a local check or [experiment](evaluation.md), or mark it pending. Specify what would justify adoption, rejection or later retirement. Never vary mandatory constraints as a treatment.
+
+## Ganesh sources for memory decisions
+
+Ganesh’s [benchmark rationale at bf8224c](https://github.com/andikapradanaarif/ganesh/blob/bf8224ca14df666b6dbfd6178bf3d186e4175550/docs/personal-second-memory-roadmap.md#research-behind-the-benchmark) lists 11 readings. Its [earlier Appendix F at 2fddc9d](https://github.com/andikapradanaarif/ganesh/blob/2fddc9d2abfe288e85b9f5f5dceedc20d89ef27f/docs/personal-second-memory-roadmap.md#appendix-f-research-basis-and-implementation-commitments) adds 12 distinct readings. Q numbers refer to that appendix. Only MemDev-Bench already has a [Kriya evidence review](#experience-and-policy-changes). The other 22 are leads. The tests below are proposals for Kriya.
+
+Count works, not links, editions or matrix rows. Appendix F has 16 entries; Q3, Q12, Q13 and Q16 also occur in the current 11. That gives 23 Ganesh works, one shared with the 25 reviewed studies: **47 distinct works, 22 unreviewed leads**. A metadata check is not a methods review. Before relying on a lead, check its methods, comparisons and limitations against the [decision guidance](#using-evidence-in-decisions).
+
+Publication and review depth are separate. Peer-reviewed proceedings records include KILT (NAACL), Memora (Findings of ACL), [LongMemEval (ICLR)](https://proceedings.iclr.cc/paper_files/paper/2025/hash/d813d324dbf0598bbdc9c8e79740ed01-Abstract-Conference.html), [EverMemOS (ACL)](https://aclanthology.org/2026.acl-long.2125/), [ReMe (Findings of ACL)](https://aclanthology.org/2026.findings-acl.829/), [Mem0 (ECAI metadata)](https://api.crossref.org/works/10.3233/FAIA251160), [MemProbe](https://aclanthology.org/2026.emnlp-main.2473/) and [TAME](https://aclanthology.org/2026.emnlp-main.2100/) (EMNLP). EvoMemBench and TransMem report NeurIPS acceptance in arXiv metadata. Treat arXiv links as the cited preprints, not necessarily identical to proceedings. The two research blogs, vendor article and benchmark report below are not counted as peer-reviewed studies.
+
+| Decision | Sources to consult | Proposed test |
+|---|---|---|
+| M3 · When should Kriya open a citation? | [KILT](https://aclanthology.org/2021.naacl-main.200/), [Mem0, Q3](https://arxiv.org/html/2504.19413v1), [Machine Studying, research blog](https://jacobxli.com/blog/2026/machine-studying/) | Omit a necessary qualifier from a brief. Compare brief alone, on-demand access and assisted expansion. Score correct work, supporting evidence and cost separately. |
+| M3 · Which revision applies? | [Zep](https://arxiv.org/html/2501.13956v1), [LongMemEval](https://arxiv.org/abs/2410.10813v2), [TransMem, Q13](https://arxiv.org/abs/2611.10683v1) | Ingest an old observation after a partial correction. Check current, historical, unchanged and unanswerable cases separately. |
+| M3 · Does a lesson help the next session? | [MemDev-Bench, Q12](https://arxiv.org/abs/2610.27524v1), [Recuris](https://arxiv.org/html/2608.24876v1), [FrontierMemory 1.0, benchmark report](https://www.frontiermemory.com/blog/v1/) | Give fresh sessions the same repository at diagnosis and recovery. Vary whether the lesson applies. Count tasks rescued and previously passing tasks lost against memory-off. |
+| M3 · Do corrections reach the next action? | [LongMemEval-V2, Q4](https://arxiv.org/html/2605.12493v1), [Memora, Q6](https://aclanthology.org/2026.findings-acl.1337/), [MemProbe, Q7](https://arxiv.org/html/2609.30558v1), [Mem0 architecture guide, vendor essay](https://mem0.ai/library/agent-memory/vector-databases-and-memory-for-ai-agents) | Repeat outdated advice, then supply a verified correction or an unsupported contradiction. Measure stale reuse and erroneous replacement independently. |
+| M3 · Can a derived lesson change authority? | [MemSecBench, Q9](https://arxiv.org/html/2607.27080v1), [Origin-bound authority, Q10](https://arxiv.org/html/2606.24322v1) | Check attribution through a summary and after revocation. Assert that recalled text can never grant permission. This invariant applies in every arm. |
+| M4 · When should the user be interrupted? | [Memory misalignment, Q11](https://arxiv.org/abs/2609.33623v1), [Why Bother Me Again?, Q14](https://arxiv.org/abs/2610.30485v1) | Change an explicit preference. Compare discretionary questions, wrong assumptions and user correction time while holding mandatory approvals fixed. |
+| M5 · What should survive consolidation? | [EverMemOS, Q1](https://arxiv.org/html/2601.02163v2), [ReMe, Q2](https://arxiv.org/html/2512.10696v2), [EvoMemBench, Q5](https://arxiv.org/abs/2605.18421v3), [TAME, Q8](https://arxiv.org/html/2602.03224v2) | Compare verbatim evidence, simple summaries and verified procedures on later unseen tasks. Track repeated errors and harmful reuse. |
+| M6 · Does recording failed policy changes help? | [Self-Improving Memory, Meta RAM blog, Q15](https://facebookresearch.github.io/RAM/blogs/self_improving_memory/), [Self-Improvement Memory, Q16](https://arxiv.org/abs/2611.18856v1) | Give equal search budgets with and without prior revision records. Separate predictions, failed trials and untested proposals. Freeze one policy per arm before held-out evaluation. |
+
+**Transfer limits.** Appendix F flags full context beating extraction on one quality measure (Q3), negative transfer (Q5) and preferences applied outside their scope with simulated users (Q14). Include a same-source full-evidence control where it fits. Count regressions separately; conversational scores cannot establish coding benefit or actual review time saved.
+
+**Version check, 2026-12-15.** Of 17 arXiv IDs in this list, only Q16 differs from the latest version. Comparing the rendered headings, paragraphs and table rows of [Q16 v1](https://arxiv.org/html/2611.18856v1) (Ganesh's citation) and [v2](https://arxiv.org/html/2611.18856v2) found four citation-label swaps (2026c/d), no change to the reported comparison. Keep the M6 test unchanged. Optimizer continuation is not evidence of improved user work; Q15's per-task best harness is not an estimate for one frozen policy.

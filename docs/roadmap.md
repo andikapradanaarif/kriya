@@ -15,6 +15,8 @@
 | M6 — controlled policy evolution | Change one policy under human review | Matched-budget replication on independent held-out tasks; rejected revisions and costs retained; rollback demonstrated | Selection noise dominates, revisions do not transfer, or rollback is unreliable |
 | M7 — productization | Daily-use hardening, distribution and additional providers | Repeated benefit under dogfooding, installation and service lifecycle tests, dependency/license review, owner-approved distribution terms | Licensing, maintenance, security or evaluation cost outweighs measured value |
 
+For M3–M6 memory decisions, consult the [Ganesh sources and proposed comparisons](research.md#ganesh-sources-for-memory-decisions) alongside the evidence matrix.
+
 ## M1 target
 
 From a clean, approved fixture directory, a headless CLI produces a reviewable change set, check verdict, usage report and private trace without Ganesh. Start with scripted responses. A future live run needs separate authorization, data-class approval and a spending limit. The first offline demonstration proves the plumbing. It does not establish autonomous coding ability.

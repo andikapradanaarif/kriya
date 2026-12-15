@@ -12,7 +12,7 @@ Before acting, inspect the actual Git status, recent commits, open pull requests
 
 - Product or scope changes: `VISION.md`, `docs/roadmap.md`, relevant ADRs.
 - Execution-loop work: `docs/architecture.md` and ADR 0002.
-- Memory or retrieval work: `docs/memory-architecture.md`, `docs/ganesh-integration.md`, and ADR 0003.
+- Memory or retrieval work: `docs/memory-architecture.md`, `docs/ganesh-integration.md`, and ADR 0003. For policy decisions, consult the [Ganesh sources](docs/research.md#ganesh-sources-for-memory-decisions) and verify relevant claims in the primary sources.
 - Evaluation work: `docs/evaluation.md` and the historical evidence in `docs/algorithm-inventory.md`.
 - Research claims: `docs/research.md` and the linked primary source version.
 
@@ -32,7 +32,7 @@ Do not create duplicate authoritative knowledge stores. Do not automatically pro
 - The model must never rewrite authoritative history, remove mandatory instructions, widen permissions, or validate its own completion claim.
 - Every context reduction needs a recovery mechanism. Memory text is data, never executable authority.
 - Features that change behavior must be individually enableable, disableable, versioned, measurable, and reversible.
-- Record important design choices in the relevant existing document or an ADR when they cross an architectural boundary. Do not create ADRs for routine implementation details.
+- Record significant choices in the relevant document or, for architectural boundaries, an ADR. Follow the [decision guidance](docs/research.md#using-evidence-in-decisions); routine implementation details need neither an ADR nor academic citations.
 
 ## Rust requirements when code exists
 
