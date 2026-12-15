@@ -1,0 +1,4 @@
+RESULT|inclusive_range|fail|3,4,5
+RESULT|singleton_boundary|fail|
+RESULT|empty_range|pass|
+RESULT|invalid_arguments_control|pass|exit=2
