@@ -487,6 +487,17 @@ async fn legacy_function_call_is_rejected_even_with_textual_content() {
         exchange.outcome,
         AskProviderOutcome::UnexpectedToolCall
     ));
+
+    for finish_reason in ["tool_calls", "function_call"] {
+        let finish_only = format!(
+            r#"{{"model":"loopback-model","choices":[{{"message":{{"role":"assistant","content":"text beside finish reason"}},"finish_reason":"{finish_reason}"}}]}}"#
+        );
+        let (exchange, _, _, _) = invoke_with_body(finish_only, "200 OK", 16 * 1024).await;
+        assert!(
+            matches!(exchange.outcome, AskProviderOutcome::UnexpectedToolCall),
+            "finish reason {finish_reason} must be rejected"
+        );
+    }
 }
 
 #[tokio::test]
@@ -496,17 +507,20 @@ async fn missing_or_unexpected_returned_model_is_not_accepted_as_requested_model
         r#""model":"completely-different-model""#,
     );
     let (exchange, _, _, _) = invoke_with_body(mismatched, "200 OK", 16 * 1024).await;
-    assert!(
-        !exchange.outcome.is_answer(),
-        "an unexpected returned model must not produce an ordinary accepted answer"
-    );
+    assert!(matches!(
+        exchange.outcome,
+        AskProviderOutcome::UnexpectedModelIdentity {
+            ref requested_model,
+            ref returned_model
+        } if requested_model == "loopback-model" && returned_model == "completely-different-model"
+    ));
 
     let missing = success_body("identity missing").replace(r#""model":"loopback-model","#, "");
     let (exchange, _, _, _) = invoke_with_body(missing, "200 OK", 16 * 1024).await;
-    assert!(
-        !exchange.outcome.is_answer(),
-        "a missing returned model must not produce an ordinary accepted answer"
-    );
+    assert!(matches!(
+        exchange.outcome,
+        AskProviderOutcome::MissingModelIdentity
+    ));
 
     let exact = success_body("identity exact");
     let (exchange, _, _, _) = invoke_with_body(exact, "200 OK", 16 * 1024).await;
