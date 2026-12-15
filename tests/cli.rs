@@ -1,14 +1,20 @@
 use serde_json::Value;
+use std::fs;
+use std::path::Path;
 use std::process::{Command, Output};
 
 fn kriya(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_kriya"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_kriya"));
+    command
         .args(args)
         .env_remove("OPENAI_API_KEY")
         .env_remove("ANTHROPIC_API_KEY")
         .env_remove("GANESH_API_KEY")
-        .output()
-        .expect("kriya test binary should execute")
+        .env_remove("KRIYA_OPENAI_API_KEY")
+        .env_remove("KRIYA_OPENAI_BASE_URL")
+        .env_remove("KRIYA_OPENAI_MODEL")
+        .env_remove("KRIYA_TEST_LOOPBACK_KEY");
+    command.output().expect("kriya test binary should execute")
 }
 
 fn stdout(output: &Output) -> String {
@@ -19,6 +25,21 @@ fn stderr(output: &Output) -> String {
     String::from_utf8(output.stderr.clone()).expect("stderr should be UTF-8")
 }
 
+fn write_file(root: &Path, logical: &str, bytes: &[u8]) {
+    let path = root.join(logical);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(path, bytes).unwrap();
+}
+
+fn canonical(temp: &tempfile::TempDir) -> String {
+    fs::canonicalize(temp.path())
+        .unwrap()
+        .to_string_lossy()
+        .into_owned()
+}
+
 #[test]
 fn help_describes_the_offline_demo() {
     let output = kriya(&["--help"]);
@@ -26,8 +47,22 @@ fn help_describes_the_offline_demo() {
     assert!(output.status.success());
     let text = stdout(&output);
     assert!(text.contains("demo"));
+    assert!(text.contains("ask"));
     assert!(text.contains("offline"));
     assert!(text.contains("does not call a model"));
+}
+
+#[test]
+fn ask_help_describes_the_read_only_workflow() {
+    let output = kriya(&["ask", "--help"]);
+
+    assert!(output.status.success());
+    let text = stdout(&output);
+    assert!(text.contains("--file"));
+    assert!(text.contains("--question"));
+    assert!(text.contains("--dry-run"));
+    assert!(text.contains("--authorize-live"));
+    assert!(text.contains("--approved-max-input-tokens"));
 }
 
 #[test]
@@ -112,4 +147,282 @@ fn json_stdout_has_no_diagnostic_prose() {
     assert!(text.starts_with("{\n"));
     assert!(text.trim_end().ends_with('}'));
     assert!(!text.contains("Simulated execution transcript"));
+}
+
+#[test]
+fn ask_requires_a_question_and_at_least_one_file() {
+    let missing_question = kriya(&["ask", "--file", "src/lib.rs", "--dry-run"]);
+    assert!(!missing_question.status.success());
+    assert!(stdout(&missing_question).is_empty());
+    assert!(stderr(&missing_question).contains("--question"));
+
+    let missing_file = kriya(&["ask", "--question", "q", "--dry-run"]);
+    assert!(!missing_file.status.success());
+    assert!(stdout(&missing_file).is_empty());
+    assert!(stderr(&missing_file).contains("--file"));
+}
+
+#[test]
+fn ask_dry_run_previews_context_without_credentials_or_network() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = canonical(&temp);
+    write_file(Path::new(&root), "src/a.rs", b"private selected source\n");
+    write_file(
+        Path::new(&root),
+        "unselected.txt",
+        b"unselected secret marker\n",
+    );
+
+    let output = kriya(&[
+        "ask",
+        "--workspace-root",
+        &root,
+        "--file",
+        "src/a.rs",
+        "--question",
+        "What does this file do?",
+        "--dry-run",
+    ]);
+
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(stderr(&output).is_empty());
+    let text = stdout(&output);
+    assert!(text.contains("Mode                      Dry run"));
+    assert!(text.contains("src/a.rs"));
+    assert!(text.contains("Network requests            0"));
+    assert!(text.contains("Tool execution              disabled"));
+    assert!(text.contains("Workspace mutation          disabled"));
+    assert!(text.contains("Input tokens                unknown"));
+    assert!(!text.contains("private selected source"));
+    assert!(!text.contains("unselected secret marker"));
+}
+
+#[test]
+fn ask_dry_run_json_is_one_machine_readable_value_and_omits_file_contents() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = canonical(&temp);
+    write_file(Path::new(&root), "a.txt", b"selected private contents");
+
+    let output = kriya(&[
+        "ask",
+        "--workspace-root",
+        &root,
+        "--file",
+        "a.txt",
+        "--question",
+        "q",
+        "--dry-run",
+        "--json",
+    ]);
+
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(stderr(&output).is_empty());
+    let text = stdout(&output);
+    let value: Value = serde_json::from_str(&text).expect("stdout must be one JSON value");
+    assert_eq!(value["schema_version"], "kriya.ask.v1");
+    assert_eq!(value["mode"], "dry_run");
+    assert_eq!(value["status"], "preview");
+    assert_eq!(value["network_requests"], 0);
+    assert_eq!(value["context"]["transformation"], "none");
+    assert_eq!(value["context"]["file_count"], 1);
+    assert_eq!(value["safety"]["tool_execution"], false);
+    assert_eq!(value["safety"]["workspace_mutation"], false);
+    assert!(value["sizes"]["estimated_input_tokens"].is_null());
+    assert!(!text.contains("selected private contents"));
+}
+
+#[test]
+fn ask_dry_run_output_is_deterministic() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = canonical(&temp);
+    write_file(Path::new(&root), "a.txt", b"stable");
+    let args = [
+        "ask",
+        "--workspace-root",
+        root.as_str(),
+        "--file",
+        "a.txt",
+        "--question",
+        "q",
+        "--dry-run",
+        "--json",
+    ];
+
+    let first = kriya(&args);
+    let second = kriya(&args);
+
+    assert_eq!(first.stdout, second.stdout);
+    assert_eq!(first.stderr, second.stderr);
+}
+
+#[test]
+fn unsupported_selection_fails_before_any_transmission() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = canonical(&temp);
+
+    let output = kriya(&[
+        "ask",
+        "--workspace-root",
+        &root,
+        "--file",
+        "missing.txt",
+        "--question",
+        "q",
+        "--dry-run",
+    ]);
+
+    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(3));
+    assert!(stdout(&output).is_empty());
+    let diagnostic = stderr(&output);
+    assert!(diagnostic.contains("does not exist"));
+}
+
+#[test]
+fn json_validation_failure_is_structured_and_has_no_network_requests() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = canonical(&temp);
+
+    let output = kriya(&[
+        "ask",
+        "--workspace-root",
+        &root,
+        "--file",
+        "missing.txt",
+        "--question",
+        "q",
+        "--dry-run",
+        "--json",
+    ]);
+
+    assert!(!output.status.success());
+    assert!(stderr(&output).is_empty());
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["status"], "failed");
+    assert_eq!(value["error"]["kind"], "missing_file");
+    assert_eq!(value["network_requests"], 0);
+    assert_eq!(value["cost"]["assessment"]["status"], "not_applicable");
+}
+
+#[test]
+fn live_mode_requires_explicit_authorization() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = canonical(&temp);
+    write_file(Path::new(&root), "a.txt", b"a");
+
+    let output = kriya(&[
+        "ask",
+        "--workspace-root",
+        &root,
+        "--file",
+        "a.txt",
+        "--question",
+        "q",
+    ]);
+
+    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(4));
+    assert!(stderr(&output).contains("--authorize-live"));
+}
+
+#[test]
+fn authorized_live_mode_reports_missing_provider_configuration_before_dispatch() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = canonical(&temp);
+    write_file(Path::new(&root), "a.txt", b"a");
+
+    let output = kriya(&[
+        "ask",
+        "--workspace-root",
+        &root,
+        "--file",
+        "a.txt",
+        "--question",
+        "q",
+        "--authorize-live",
+        "--json",
+    ]);
+
+    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(4));
+    assert!(stderr(&output).is_empty());
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["error"]["kind"], "missing_provider_configuration");
+    assert_eq!(value["network_requests"], 0);
+}
+
+#[test]
+fn conflicting_dry_run_and_live_authorization_are_rejected() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = canonical(&temp);
+    write_file(Path::new(&root), "a.txt", b"a");
+
+    let output = kriya(&[
+        "ask",
+        "--workspace-root",
+        &root,
+        "--file",
+        "a.txt",
+        "--question",
+        "q",
+        "--dry-run",
+        "--authorize-live",
+    ]);
+
+    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(4));
+    assert!(stderr(&output).contains("contradictory"));
+}
+
+#[test]
+fn snapshot_mismatch_prevents_transmission() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = canonical(&temp);
+    write_file(Path::new(&root), "a.txt", b"a");
+
+    let output = kriya(&[
+        "ask",
+        "--workspace-root",
+        &root,
+        "--file",
+        "a.txt",
+        "--question",
+        "q",
+        "--dry-run",
+        "--expect-snapshot",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "--json",
+    ]);
+
+    assert!(!output.status.success());
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["error"]["kind"], "snapshot_mismatch");
+    assert_eq!(value["network_requests"], 0);
+}
+
+#[test]
+fn serialized_request_size_limit_is_enforced_offline() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = canonical(&temp);
+    write_file(Path::new(&root), "a.txt", b"a");
+
+    let output = kriya(&[
+        "ask",
+        "--workspace-root",
+        &root,
+        "--file",
+        "a.txt",
+        "--question",
+        "q",
+        "--dry-run",
+        "--max-serialized-request-bytes",
+        "10",
+        "--json",
+    ]);
+
+    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(4));
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["error"]["kind"], "serialized_request_too_large");
+    assert_eq!(value["network_requests"], 0);
 }

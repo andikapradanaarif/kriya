@@ -1,0 +1,723 @@
+use crate::accounting::{
+    assess_usage_cost, reserve_request_cost, AccountingError, CostAssessment, CostAuthorization,
+    CostReservation, RateCard, UsageObservation,
+};
+use crate::context::{ContextError, ContextLimits, ContextPreview, ContextSnapshot};
+use crate::openai::{
+    serialize_chat_completion_request, AskProviderOutcome, OpenAiCompatibleConfig,
+    ProviderExchange, ProviderExchangeMetadata, SerializedChatCompletionRequest,
+    OPENAI_CHAT_COMPLETIONS_DIALECT,
+};
+use serde::Serialize;
+use std::error::Error;
+use std::fmt;
+use std::fmt::Write as _;
+
+pub const ASK_SCHEMA_VERSION: &str = "kriya.ask.v1";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AskFailure {
+    Context(ContextError),
+    ConflictingModeFlags,
+    LiveAuthorizationRequired,
+    MissingProviderConfiguration { setting: &'static str },
+    ProviderConfig(crate::openai::ProviderConfigError),
+    Accounting(AccountingError),
+    RequestSerialization { detail: String },
+    SerializedRequestTooLarge { limit: usize, actual: usize },
+}
+
+impl AskFailure {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Context(error) => error.kind(),
+            Self::ConflictingModeFlags => "conflicting_mode_flags",
+            Self::LiveAuthorizationRequired => "live_authorization_required",
+            Self::MissingProviderConfiguration { .. } => "missing_provider_configuration",
+            Self::ProviderConfig(error) => error.kind(),
+            Self::Accounting(error) => match error {
+                AccountingError::ZeroInputTokenCeiling => "zero_input_token_ceiling",
+                AccountingError::ZeroOutputTokenCeiling => "zero_output_token_ceiling",
+                AccountingError::ArithmeticOverflow => "cost_arithmetic_overflow",
+                AccountingError::ReservationExceedsCeiling { .. } => "cost_ceiling_exceeded",
+            },
+            Self::RequestSerialization { .. } => "request_serialization_failed",
+            Self::SerializedRequestTooLarge { .. } => "serialized_request_too_large",
+        }
+    }
+
+    pub fn input(&self) -> Option<String> {
+        match self {
+            Self::Context(error) => error.input(),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for AskFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Context(error) => write!(f, "{error}"),
+            Self::ConflictingModeFlags => write!(
+                f,
+                "--dry-run and --authorize-live select contradictory modes; choose one explicitly"
+            ),
+            Self::LiveAuthorizationRequired => write!(
+                f,
+                "live provider use requires --authorize-live; use --dry-run for an offline context preview"
+            ),
+            Self::MissingProviderConfiguration { setting } => {
+                write!(f, "live provider configuration is missing: {setting}")
+            }
+            Self::ProviderConfig(error) => write!(f, "{error}"),
+            Self::Accounting(error) => write!(f, "{error}"),
+            Self::RequestSerialization { detail } => {
+                write!(f, "provider request could not be serialized: {detail}")
+            }
+            Self::SerializedRequestTooLarge { limit, actual } => write!(
+                f,
+                "serialized provider request is {actual} bytes, exceeding the {limit}-byte limit; no request was sent"
+            ),
+        }
+    }
+}
+
+impl Error for AskFailure {}
+
+impl From<ContextError> for AskFailure {
+    fn from(error: ContextError) -> Self {
+        Self::Context(error)
+    }
+}
+
+impl From<AccountingError> for AskFailure {
+    fn from(error: AccountingError) -> Self {
+        Self::Accounting(error)
+    }
+}
+
+impl From<crate::openai::ProviderConfigError> for AskFailure {
+    fn from(error: crate::openai::ProviderConfigError) -> Self {
+        Self::ProviderConfig(error)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AskMode {
+    DryRun,
+    Live,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AskStatus {
+    Preview,
+    Answer,
+    Refusal,
+    Truncated,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SafetyReport {
+    pub tool_execution: bool,
+    pub workspace_mutation: bool,
+    pub automatic_repository_discovery: bool,
+    pub automatic_memory_retrieval: bool,
+    pub shell_execution: bool,
+}
+
+impl SafetyReport {
+    fn read_only() -> Self {
+        Self {
+            tool_execution: false,
+            workspace_mutation: false,
+            automatic_repository_discovery: false,
+            automatic_memory_retrieval: false,
+            shell_execution: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AskSizeReport {
+    pub question_bytes: usize,
+    pub source_bytes: u64,
+    pub rendered_user_content_bytes: usize,
+    pub serialized_request_bytes: Option<usize>,
+    pub serialized_request_bytes_with_empty_model: usize,
+    pub estimated_input_tokens: Option<u64>,
+    pub input_token_counting: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CostReport {
+    pub reservation: Option<CostReservation>,
+    pub assessment: CostAssessment,
+    pub input_token_ceiling_basis: String,
+    pub currency_unit: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ProviderReport {
+    pub dialect: String,
+    pub endpoint: String,
+    pub requested_model: String,
+    pub returned_model: Option<String>,
+    pub response_id: Option<String>,
+    pub finish_reason: Option<String>,
+    pub request_bytes: usize,
+    pub response_bytes: usize,
+    pub network_requests: usize,
+    pub duration_ms: u64,
+    pub timeout_ms: u64,
+    pub connect_timeout_ms: u64,
+    pub max_output_tokens: u64,
+}
+
+impl ProviderReport {
+    fn new(metadata: &ProviderExchangeMetadata, config: &OpenAiCompatibleConfig) -> Self {
+        Self {
+            dialect: metadata.dialect.clone(),
+            endpoint: metadata.endpoint.clone(),
+            requested_model: metadata.requested_model.clone(),
+            returned_model: metadata.returned_model.clone(),
+            response_id: metadata.response_id.clone(),
+            finish_reason: metadata.finish_reason.clone(),
+            request_bytes: metadata.request_bytes,
+            response_bytes: metadata.response_bytes,
+            network_requests: metadata.network_requests,
+            duration_ms: metadata.duration_ms,
+            timeout_ms: config.timeout().as_millis() as u64,
+            connect_timeout_ms: config.connect_timeout().as_millis() as u64,
+            max_output_tokens: config.max_output_tokens(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AskErrorReport {
+    pub kind: String,
+    pub message: String,
+    pub input: Option<String>,
+}
+
+/// The stable machine-readable report for `kriya ask --json`. Null means
+/// unavailable or inapplicable, never zero or success.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AskReport {
+    pub schema_version: String,
+    pub mode: AskMode,
+    pub status: AskStatus,
+    pub context: Option<ContextPreview>,
+    pub sizes: Option<AskSizeReport>,
+    pub limits: ContextLimits,
+    pub safety: SafetyReport,
+    pub network_requests: usize,
+    pub provider: Option<ProviderReport>,
+    pub outcome: Option<AskProviderOutcome>,
+    pub usage: Option<UsageObservation>,
+    pub cost: CostReport,
+    pub error: Option<AskErrorReport>,
+}
+
+pub fn prepare_live_request(
+    snapshot: &ContextSnapshot,
+    config: &OpenAiCompatibleConfig,
+    rates: &RateCard,
+    authorization: CostAuthorization,
+    limits: &ContextLimits,
+) -> Result<(SerializedChatCompletionRequest, CostReservation), AskFailure> {
+    let reservation = reserve_request_cost(authorization, rates)?;
+    let serialized =
+        serialize_chat_completion_request(snapshot, config.model(), config.max_output_tokens())
+            .map_err(|error| AskFailure::RequestSerialization {
+                detail: error.to_string(),
+            })?;
+    if serialized.len() > limits.max_serialized_request_bytes {
+        return Err(AskFailure::SerializedRequestTooLarge {
+            limit: limits.max_serialized_request_bytes,
+            actual: serialized.len(),
+        });
+    }
+    Ok((serialized, reservation))
+}
+
+pub fn measure_request_sizes(
+    snapshot: &ContextSnapshot,
+    model: Option<&str>,
+    max_output_tokens: u64,
+    limits: &ContextLimits,
+) -> Result<AskSizeReport, AskFailure> {
+    let empty_model =
+        serialize_chat_completion_request(snapshot, "", max_output_tokens).map_err(|error| {
+            AskFailure::RequestSerialization {
+                detail: error.to_string(),
+            }
+        })?;
+    if empty_model.len() > limits.max_serialized_request_bytes {
+        return Err(AskFailure::SerializedRequestTooLarge {
+            limit: limits.max_serialized_request_bytes,
+            actual: empty_model.len(),
+        });
+    }
+
+    let exact = match model {
+        Some(model) if !model.is_empty() => {
+            let serialized = serialize_chat_completion_request(snapshot, model, max_output_tokens)
+                .map_err(|error| AskFailure::RequestSerialization {
+                    detail: error.to_string(),
+                })?;
+            if serialized.len() > limits.max_serialized_request_bytes {
+                return Err(AskFailure::SerializedRequestTooLarge {
+                    limit: limits.max_serialized_request_bytes,
+                    actual: serialized.len(),
+                });
+            }
+            Some(serialized.len())
+        }
+        _ => None,
+    };
+
+    Ok(AskSizeReport {
+        question_bytes: snapshot.question().len(),
+        source_bytes: snapshot.source_bytes(),
+        rendered_user_content_bytes: empty_model.user_content_bytes(),
+        serialized_request_bytes: exact,
+        serialized_request_bytes_with_empty_model: empty_model.len(),
+        estimated_input_tokens: None,
+        input_token_counting: "unavailable: no approved model-specific tokenizer is bundled"
+            .to_string(),
+    })
+}
+
+pub fn live_size_report(
+    serialized: &SerializedChatCompletionRequest,
+    snapshot: &ContextSnapshot,
+    model: &str,
+) -> AskSizeReport {
+    AskSizeReport {
+        question_bytes: snapshot.question().len(),
+        source_bytes: snapshot.source_bytes(),
+        rendered_user_content_bytes: serialized.user_content_bytes(),
+        serialized_request_bytes: Some(serialized.len()),
+        serialized_request_bytes_with_empty_model: serialized.len()
+            - serde_json::to_string(model).map_or(2, |encoded| encoded.len())
+            + 2,
+        estimated_input_tokens: None,
+        input_token_counting: "unavailable: no approved model-specific tokenizer is bundled"
+            .to_string(),
+    }
+}
+
+pub fn dry_run_report(
+    preview: ContextPreview,
+    sizes: AskSizeReport,
+    limits: ContextLimits,
+) -> AskReport {
+    AskReport {
+        schema_version: ASK_SCHEMA_VERSION.to_string(),
+        mode: AskMode::DryRun,
+        status: AskStatus::Preview,
+        context: Some(preview),
+        sizes: Some(sizes),
+        limits,
+        safety: SafetyReport::read_only(),
+        network_requests: 0,
+        provider: None,
+        outcome: None,
+        usage: None,
+        cost: CostReport {
+            reservation: None,
+            assessment: CostAssessment::not_applicable(
+                "dry run performs no provider request and reserves no spend",
+            ),
+            input_token_ceiling_basis: "not applicable offline".to_string(),
+            currency_unit: "micro_usd".to_string(),
+        },
+        error: None,
+    }
+}
+
+pub fn live_report(
+    preview: ContextPreview,
+    sizes: AskSizeReport,
+    limits: ContextLimits,
+    config: &OpenAiCompatibleConfig,
+    rates: &RateCard,
+    reservation: CostReservation,
+    exchange: ProviderExchange,
+) -> AskReport {
+    let status = match &exchange.outcome {
+        AskProviderOutcome::Answer { .. } => AskStatus::Answer,
+        AskProviderOutcome::Refusal { .. } => AskStatus::Refusal,
+        AskProviderOutcome::Truncated { .. } => AskStatus::Truncated,
+        _ => AskStatus::Failed,
+    };
+    let assessment = cost_assessment_for_exchange(&exchange, rates, &reservation);
+    let usage = exchange.usage;
+    let outcome = exchange.outcome;
+    let provider = ProviderReport::new(&exchange.metadata, config);
+    let network_requests = provider.network_requests;
+
+    AskReport {
+        schema_version: ASK_SCHEMA_VERSION.to_string(),
+        mode: AskMode::Live,
+        status,
+        context: Some(preview),
+        sizes: Some(sizes),
+        limits,
+        safety: SafetyReport::read_only(),
+        network_requests,
+        provider: Some(provider),
+        outcome: Some(outcome),
+        usage,
+        cost: CostReport {
+            reservation: Some(reservation),
+            assessment,
+            input_token_ceiling_basis:
+                "owner-approved model-specific ceiling supplied at invocation; no bundled tokenizer verifies it"
+                    .to_string(),
+            currency_unit: "micro_usd".to_string(),
+        },
+        error: None,
+    }
+}
+
+fn cost_assessment_for_exchange(
+    exchange: &ProviderExchange,
+    rates: &RateCard,
+    reservation: &CostReservation,
+) -> CostAssessment {
+    if exchange.metadata.network_requests == 0 {
+        return CostAssessment::not_applicable("no provider request was dispatched");
+    }
+    if matches!(
+        exchange.outcome,
+        AskProviderOutcome::Timeout { .. }
+            | AskProviderOutcome::Cancelled
+            | AskProviderOutcome::TransportFailure { .. }
+    ) {
+        return CostAssessment::unresolved_remote_use();
+    }
+    assess_usage_cost(exchange.usage.as_ref(), Some(rates), reservation)
+}
+
+pub fn failure_report(mode: AskMode, limits: ContextLimits, failure: &AskFailure) -> AskReport {
+    AskReport {
+        schema_version: ASK_SCHEMA_VERSION.to_string(),
+        mode,
+        status: AskStatus::Failed,
+        context: None,
+        sizes: None,
+        limits,
+        safety: SafetyReport::read_only(),
+        network_requests: 0,
+        provider: None,
+        outcome: None,
+        usage: None,
+        cost: CostReport {
+            reservation: None,
+            assessment: CostAssessment::not_applicable(
+                "validation failed before any provider request",
+            ),
+            input_token_ceiling_basis: "not established".to_string(),
+            currency_unit: "micro_usd".to_string(),
+        },
+        error: Some(AskErrorReport {
+            kind: failure.kind().to_string(),
+            message: failure.to_string(),
+            input: failure.input(),
+        }),
+    }
+}
+
+pub fn render_ask_human(report: &AskReport) -> String {
+    match report.mode {
+        AskMode::DryRun => render_dry_run_human(report),
+        AskMode::Live => render_live_human(report),
+    }
+}
+
+fn render_dry_run_human(report: &AskReport) -> String {
+    let mut output = String::new();
+    write_line(&mut output, "Kriya — Read-only assistance");
+    write_line(&mut output, "");
+    write_line(&mut output, "Mode                      Dry run");
+    write_line(&mut output, "");
+
+    if let Some(context) = &report.context {
+        write_line(&mut output, "Question");
+        write_indented(&mut output, &context.question);
+        write_line(&mut output, "");
+        write_line(&mut output, "Selected context");
+        for file in &context.files {
+            write_line(
+                &mut output,
+                format!(
+                    "  {:<32} {:>12} bytes  sha256 {}",
+                    file.logical_path,
+                    grouped(file.byte_count),
+                    file.sha256
+                ),
+            );
+        }
+        write_line(&mut output, "");
+        write_line(
+            &mut output,
+            format!("Files                     {}", context.file_count),
+        );
+        write_line(
+            &mut output,
+            format!(
+                "Source bytes                {}",
+                grouped(context.source_bytes)
+            ),
+        );
+        write_line(
+            &mut output,
+            format!(
+                "Question bytes              {}",
+                grouped(context.question_bytes as u64)
+            ),
+        );
+        write_line(
+            &mut output,
+            format!("Snapshot sha256             {}", context.snapshot_sha256),
+        );
+    }
+
+    if let Some(sizes) = &report.sizes {
+        write_line(
+            &mut output,
+            format!(
+                "Rendered context bytes      {}",
+                grouped(sizes.rendered_user_content_bytes as u64)
+            ),
+        );
+        match sizes.serialized_request_bytes {
+            Some(bytes) => write_line(
+                &mut output,
+                format!("Serialized request bytes    {}", grouped(bytes as u64)),
+            ),
+            None => write_line(
+                &mut output,
+                "Serialized request bytes    unavailable without a model identifier",
+            ),
+        }
+        write_line(
+            &mut output,
+            format!(
+                "Request framing bytes       {} (with empty model value)",
+                grouped(sizes.serialized_request_bytes_with_empty_model as u64)
+            ),
+        );
+        write_line(
+            &mut output,
+            "Input tokens                unknown (no model-specific tokenizer bundled)",
+        );
+    }
+
+    write_line(&mut output, "Context transformation      none");
+    write_line(&mut output, "Tool execution              disabled");
+    write_line(&mut output, "Workspace mutation          disabled");
+    write_line(&mut output, "Automatic retrieval         disabled");
+    write_line(
+        &mut output,
+        format!("Network requests            {}", report.network_requests),
+    );
+    output
+}
+
+fn render_live_human(report: &AskReport) -> String {
+    let mut output = String::new();
+    write_line(&mut output, "Kriya — Read-only assistance");
+    write_line(&mut output, "");
+
+    match &report.outcome {
+        Some(AskProviderOutcome::Answer { answer }) => {
+            write_line(&mut output, "Answer");
+            write_line(&mut output, "");
+            write_line(&mut output, answer.clone());
+        }
+        Some(AskProviderOutcome::Refusal { refusal }) => {
+            write_line(&mut output, "Provider refusal");
+            write_line(&mut output, "");
+            write_line(&mut output, refusal.clone());
+        }
+        Some(AskProviderOutcome::Truncated { partial_answer }) => {
+            write_line(&mut output, "Truncated provider answer");
+            write_line(&mut output, "");
+            write_line(&mut output, partial_answer.clone());
+        }
+        Some(outcome) => {
+            write_line(&mut output, "Provider request failed");
+            write_line(
+                &mut output,
+                format!("  {}", describe_outcome_failure(outcome)),
+            );
+        }
+        None => write_line(&mut output, "Provider request failed before dispatch"),
+    }
+
+    if let Some(provider) = &report.provider {
+        write_line(&mut output, "");
+        write_line(&mut output, "Provider");
+        write_line(
+            &mut output,
+            format!("  Dialect          {}", provider.dialect),
+        );
+        write_line(
+            &mut output,
+            format!("  Endpoint         {}", provider.endpoint),
+        );
+        write_line(
+            &mut output,
+            format!("  Requested model  {}", provider.requested_model),
+        );
+        write_line(
+            &mut output,
+            format!(
+                "  Returned model   {}",
+                provider.returned_model.as_deref().unwrap_or("unknown")
+            ),
+        );
+        write_line(
+            &mut output,
+            format!(
+                "  Finish reason    {}",
+                provider.finish_reason.as_deref().unwrap_or("unknown")
+            ),
+        );
+        write_line(
+            &mut output,
+            format!("  Duration         {} ms", provider.duration_ms),
+        );
+        write_line(
+            &mut output,
+            format!("  Network requests {}", provider.network_requests),
+        );
+    }
+
+    write_line(&mut output, "");
+    write_line(&mut output, "Usage");
+    if let Some(usage) = &report.usage {
+        write_usage_line(&mut output, "  Input tokens", usage.prompt_tokens);
+        write_usage_line(&mut output, "  Cached input", usage.cached_input_tokens);
+        write_usage_line(&mut output, "  Cache write", usage.cache_write_tokens);
+        write_usage_line(&mut output, "  Output tokens", usage.completion_tokens);
+        write_usage_line(&mut output, "  Reasoning", usage.reasoning_tokens);
+        write_usage_line(&mut output, "  Total tokens", usage.total_tokens);
+    } else {
+        write_line(&mut output, "  unavailable from provider");
+    }
+
+    write_line(&mut output, "");
+    write_line(&mut output, "Cost");
+    if let Some(reservation) = &report.cost.reservation {
+        write_line(
+            &mut output,
+            format!(
+                "  Maximum reservation {}",
+                format_micro_usd(reservation.total_cost_usd_micros)
+            ),
+        );
+    }
+    write_line(
+        &mut output,
+        format!(
+            "  Assessment           {}",
+            describe_cost(&report.cost.assessment)
+        ),
+    );
+    output
+}
+
+fn write_usage_line(output: &mut String, label: &str, value: Option<u64>) {
+    match value {
+        Some(value) => write_line(output, format!("{label}       {value}")),
+        None => write_line(output, format!("{label}       unknown")),
+    }
+}
+
+fn describe_cost(cost: &CostAssessment) -> String {
+    match cost.amount_usd_micros {
+        Some(amount) => format!(
+            "{:?}: {} — {}",
+            cost.status,
+            format_micro_usd(amount),
+            cost.detail
+        ),
+        None => format!("{:?}: {}", cost.status, cost.detail),
+    }
+}
+
+fn describe_outcome_failure(outcome: &AskProviderOutcome) -> String {
+    match outcome {
+        AskProviderOutcome::EmptyAnswer => "provider returned an empty answer".to_string(),
+        AskProviderOutcome::UnexpectedToolCall => {
+            "provider requested a tool call; tool execution is disabled".to_string()
+        }
+        AskProviderOutcome::MalformedResponse { detail }
+        | AskProviderOutcome::UnsupportedResponseShape { detail }
+        | AskProviderOutcome::TransportFailure { detail } => detail.clone(),
+        AskProviderOutcome::RedirectRejected { status } => {
+            format!("provider attempted redirect with HTTP status {status}; redirects are disabled")
+        }
+        AskProviderOutcome::RateLimited { status } => {
+            format!("provider rate limited the request with HTTP status {status}")
+        }
+        AskProviderOutcome::AuthenticationFailure { status } => {
+            format!("provider authentication failed with HTTP status {status}")
+        }
+        AskProviderOutcome::ProviderFailure { status } => {
+            format!("provider returned HTTP status {status}")
+        }
+        AskProviderOutcome::Timeout { after_ms } => {
+            format!("request timed out after approximately {after_ms} ms")
+        }
+        AskProviderOutcome::Cancelled => "request was cancelled locally".to_string(),
+        AskProviderOutcome::OversizedResponse { limit } => {
+            format!("provider response exceeded the {limit}-byte response limit")
+        }
+        AskProviderOutcome::Answer { .. }
+        | AskProviderOutcome::Refusal { .. }
+        | AskProviderOutcome::Truncated { .. } => "provider outcome was not successful".to_string(),
+    }
+}
+
+fn write_indented(output: &mut String, text: &str) {
+    for line in text.lines() {
+        write_line(output, format!("  {line}"));
+    }
+}
+
+fn write_line(output: &mut String, line: impl AsRef<str>) {
+    let _ = writeln!(output, "{}", line.as_ref());
+}
+
+fn grouped(value: u64) -> String {
+    let digits = value.to_string();
+    let mut output = String::new();
+    for (index, character) in digits.chars().enumerate() {
+        if index != 0 && (digits.len() - index) % 3 == 0 {
+            output.push(',');
+        }
+        output.push(character);
+    }
+    output
+}
+
+fn format_micro_usd(value: u64) -> String {
+    format!(
+        "{} micro-USD (${}.{:06})",
+        grouped(value),
+        value / 1_000_000,
+        value % 1_000_000
+    )
+}
+
+pub fn dialect() -> &'static str {
+    OPENAI_CHAT_COMPLETIONS_DIALECT
+}

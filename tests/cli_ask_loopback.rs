@@ -1,0 +1,362 @@
+use serde_json::Value;
+use std::collections::HashMap;
+use std::fs;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::Path;
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
+
+const KEY_ENV: &str = "KRIYA_TEST_LOOPBACK_KEY";
+const KEY: &str = "dummy-cli-loopback-key";
+const SECRET_MARKER: &str = "synthetic-provider-secret-marker";
+
+struct CapturedRequest {
+    method: String,
+    path: String,
+    headers: HashMap<String, String>,
+    body: Vec<u8>,
+}
+
+struct LoopbackServer {
+    address: SocketAddr,
+    count: Arc<AtomicUsize>,
+    captured: Receiver<CapturedRequest>,
+}
+
+fn response(status_line: &str, body: &str) -> Vec<u8> {
+    format!(
+        "HTTP/1.1 {status_line}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .into_bytes()
+}
+
+fn start_server(status_line: &'static str, body: String) -> LoopbackServer {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let count = Arc::new(AtomicUsize::new(0));
+    let observed_count = Arc::clone(&count);
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("loopback request should connect");
+        observed_count.fetch_add(1, Ordering::SeqCst);
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let captured = read_one_request(&mut stream);
+        stream.write_all(&response(status_line, &body)).unwrap();
+        stream.flush().unwrap();
+        let _ = tx.send(captured);
+    });
+    LoopbackServer {
+        address,
+        count,
+        captured: rx,
+    }
+}
+
+fn read_one_request(stream: &mut TcpStream) -> CapturedRequest {
+    let mut raw = Vec::new();
+    let mut chunk = [0_u8; 4096];
+    let header_end = loop {
+        let read = stream.read(&mut chunk).expect("request should read");
+        assert!(read > 0, "connection closed before request headers");
+        raw.extend_from_slice(&chunk[..read]);
+        if let Some(position) = find_subsequence(&raw, b"\r\n\r\n") {
+            break position + 4;
+        }
+    };
+    let header_text = String::from_utf8(raw[..header_end].to_vec()).unwrap();
+    let mut lines = header_text.split("\r\n");
+    let mut request_parts = lines.next().unwrap().split_whitespace();
+    let method = request_parts.next().unwrap().to_string();
+    let path = request_parts.next().unwrap().to_string();
+    let mut headers = HashMap::new();
+    let mut content_length = 0_usize;
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        let (name, value) = line.split_once(':').unwrap();
+        let name = name.trim().to_ascii_lowercase();
+        let value = value.trim().to_string();
+        if name == "content-length" {
+            content_length = value.parse().unwrap();
+        }
+        headers.insert(name, value);
+    }
+    let mut body = raw[header_end..].to_vec();
+    while body.len() < content_length {
+        let read = stream.read(&mut chunk).expect("request body should read");
+        assert!(read > 0, "connection closed before request body");
+        body.extend_from_slice(&chunk[..read]);
+    }
+    body.truncate(content_length);
+    CapturedRequest {
+        method,
+        path,
+        headers,
+        body,
+    }
+}
+
+fn find_subsequence(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+fn success_body(answer: &str, include_usage: bool) -> String {
+    let usage = if include_usage {
+        r#","usage":{"prompt_tokens":100,"completion_tokens":7,"total_tokens":107,"prompt_tokens_details":{"cached_tokens":25},"completion_tokens_details":{"reasoning_tokens":2}}"#
+    } else {
+        ""
+    };
+    format!(
+        r#"{{"id":"chatcmpl-cli","object":"chat.completion","created":1,"model":"loopback-model","choices":[{{"index":0,"message":{{"role":"assistant","content":{},"refusal":null}},"finish_reason":"stop"}}]{usage}}}"#,
+        serde_json::to_string(answer).unwrap()
+    )
+}
+
+fn write_file(root: &Path, logical: &str, bytes: &[u8]) {
+    let path = root.join(logical);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(path, bytes).unwrap();
+}
+
+fn canonical(temp: &tempfile::TempDir) -> String {
+    fs::canonicalize(temp.path())
+        .unwrap()
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn live_args(root: &str, address: SocketAddr, json: bool) -> Vec<String> {
+    let mut args = vec![
+        "ask".to_string(),
+        "--workspace-root".to_string(),
+        root.to_string(),
+        "--file".to_string(),
+        "src/selected.rs".to_string(),
+        "--question".to_string(),
+        "Explain the selected function.".to_string(),
+        "--authorize-live".to_string(),
+        "--provider-base-url".to_string(),
+        format!("http://{address}/v1"),
+        "--model".to_string(),
+        "loopback-model".to_string(),
+        "--api-key-env".to_string(),
+        KEY_ENV.to_string(),
+        "--timeout-ms".to_string(),
+        "2000".to_string(),
+        "--connect-timeout-ms".to_string(),
+        "250".to_string(),
+        "--max-output-tokens".to_string(),
+        "16".to_string(),
+        "--approved-max-input-tokens".to_string(),
+        "10000".to_string(),
+        "--max-cost-usd-micros".to_string(),
+        "20000".to_string(),
+        "--input-price-usd-micros-per-million-tokens".to_string(),
+        "1000000".to_string(),
+        "--output-price-usd-micros-per-million-tokens".to_string(),
+        "1000000".to_string(),
+    ];
+    if json {
+        args.push("--json".to_string());
+    }
+    args
+}
+
+fn run_live(args: &[String]) -> Output {
+    let references: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_kriya"));
+    command
+        .args(&references)
+        .env(KEY_ENV, KEY)
+        .env_remove("OPENAI_API_KEY")
+        .env_remove("KRIYA_OPENAI_API_KEY")
+        .env_remove("KRIYA_OPENAI_BASE_URL")
+        .env_remove("KRIYA_OPENAI_MODEL");
+    command.output().unwrap()
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8(output.stdout.clone()).unwrap()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8(output.stderr.clone()).unwrap()
+}
+
+fn workspace() -> (tempfile::TempDir, String) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = canonical(&temp);
+    write_file(
+        Path::new(&root),
+        "src/selected.rs",
+        b"fn selected() -> bool {\n    true\n}\n",
+    );
+    write_file(
+        Path::new(&root),
+        "unselected.env",
+        b"UNSELECTED_SECRET=must-never-leave-localhost",
+    );
+    (temp, root)
+}
+
+#[test]
+fn successful_cli_loopback_request_is_bounded_sanitized_and_machine_readable() {
+    let (_temp, root) = workspace();
+    let server = start_server(
+        "200 OK",
+        success_body("The selected function returns true.", true),
+    );
+    let args = live_args(&root, server.address, true);
+
+    let output = run_live(&args);
+
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(stderr(&output).is_empty());
+    let text = stdout(&output);
+    assert!(!text.contains(KEY));
+    assert!(!text.contains("UNSELECTED_SECRET"));
+    assert!(!text.contains("fn selected()"));
+    let value: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(value["schema_version"], "kriya.ask.v1");
+    assert_eq!(value["mode"], "live");
+    assert_eq!(value["status"], "answer");
+    assert_eq!(value["network_requests"], 1);
+    assert_eq!(value["outcome"]["kind"], "answer");
+    assert_eq!(
+        value["outcome"]["answer"],
+        "The selected function returns true."
+    );
+    assert_eq!(value["usage"]["prompt_tokens"], 100);
+    assert_eq!(value["usage"]["cached_input_tokens"], 25);
+    assert_eq!(value["usage"]["completion_tokens"], 7);
+    assert_eq!(value["usage"]["reasoning_tokens"], 2);
+    assert_eq!(
+        value["cost"]["assessment"]["status"],
+        "estimated_upper_bound"
+    );
+    assert_eq!(value["cost"]["assessment"]["amount_usd_micros"], 107);
+    assert_eq!(value["cost"]["reservation"]["total_cost_usd_micros"], 10016);
+
+    let captured = server
+        .captured
+        .recv_timeout(Duration::from_secs(2))
+        .unwrap();
+    assert_eq!(server.count.load(Ordering::SeqCst), 1);
+    assert_eq!(captured.method, "POST");
+    assert_eq!(captured.path, "/v1/chat/completions");
+    assert_eq!(
+        captured.headers.get("authorization").unwrap(),
+        &format!("Bearer {KEY}")
+    );
+    let outbound: Value = serde_json::from_slice(&captured.body).unwrap();
+    assert!(outbound.get("tools").is_none());
+    assert_eq!(outbound["stream"], false);
+    let user = outbound["messages"][1]["content"].as_str().unwrap();
+    assert!(user.contains("Explain the selected function."));
+    assert!(user.contains("fn selected() -> bool {\n    true\n}\n"));
+    assert!(!user.contains("UNSELECTED_SECRET"));
+    assert!(!user.contains("must-never-leave-localhost"));
+}
+
+#[test]
+fn successful_cli_loopback_human_output_reports_usage_and_cost() {
+    let (_temp, root) = workspace();
+    let server = start_server("200 OK", success_body("Human readable answer.", true));
+    let args = live_args(&root, server.address, false);
+
+    let output = run_live(&args);
+
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(stderr(&output).is_empty());
+    let text = stdout(&output);
+    assert!(text.contains("Human readable answer."));
+    assert!(text.contains("Provider"));
+    assert!(text.contains("Usage"));
+    assert!(text.contains("Input tokens       100"));
+    assert!(text.contains("Cost"));
+    assert!(text.contains("107 micro-USD"));
+    assert!(!text.contains(KEY));
+    assert!(!text.contains("fn selected()"));
+}
+
+#[test]
+fn cost_ceiling_excess_blocks_the_request_before_transmission() {
+    let (_temp, root) = workspace();
+    let server = start_server("200 OK", success_body("must not be used", true));
+    let mut args = live_args(&root, server.address, true);
+    let ceiling_position = args
+        .iter()
+        .position(|arg| arg == "--max-cost-usd-micros")
+        .unwrap();
+    args[ceiling_position + 1] = "1".to_string();
+
+    let output = run_live(&args);
+
+    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(4));
+    assert!(stderr(&output).is_empty());
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["error"]["kind"], "cost_ceiling_exceeded");
+    assert_eq!(value["network_requests"], 0);
+    thread::sleep(Duration::from_millis(25));
+    assert_eq!(server.count.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn provider_error_is_typed_sanitized_and_does_not_echo_secret_bodies() {
+    let (_temp, root) = workspace();
+    let error_body = format!(
+        r#"{{"error":{{"message":"synthetic upstream included {KEY} and {SECRET_MARKER}"}}}}"#
+    );
+    let server = start_server("429 Too Many Requests", error_body);
+    let args = live_args(&root, server.address, true);
+
+    let output = run_live(&args);
+
+    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).is_empty());
+    let text = stdout(&output);
+    assert!(!text.contains(KEY));
+    assert!(!text.contains(SECRET_MARKER));
+    let value: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(value["outcome"]["kind"], "rate_limited");
+    assert_eq!(value["outcome"]["status"], 429);
+    assert_eq!(value["network_requests"], 1);
+    let _captured = server
+        .captured
+        .recv_timeout(Duration::from_secs(2))
+        .unwrap();
+}
+
+#[test]
+fn missing_usage_is_null_and_cost_is_unknown_not_zero() {
+    let (_temp, root) = workspace();
+    let server = start_server("200 OK", success_body("Answer without usage.", false));
+    let args = live_args(&root, server.address, true);
+
+    let output = run_live(&args);
+
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["status"], "answer");
+    assert!(value["usage"].is_null());
+    assert_eq!(
+        value["cost"]["assessment"]["status"],
+        "unknown_missing_usage"
+    );
+    assert!(value["cost"]["assessment"]["amount_usd_micros"].is_null());
+}
