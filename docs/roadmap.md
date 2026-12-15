@@ -19,7 +19,9 @@ For M3–M6 memory decisions, consult the [Ganesh sources and proposed compariso
 
 ## Product-oriented development order
 
-The working principle is: research guides engineering decisions, experiments validate behavioral improvements, and real user workflows determine whether those improvements are valuable. Every slice should identify the capability added, how the owner exercises it, what evidence demonstrates it, what remains simulated, and the next useful workflow.
+**For each PR**, demonstrate one capability, give the owner a repeatable check and state what remains simulated. Independently review the diff and test a failure case. Recheck corrections at the new head before recommending a merge. Leave acceptance to the owner.
+
+**At each milestone**, test the integrated workflow against its exit criteria. For M1, a scripted demo can pass while isolated execution and independent verification remain unproven. Record any remaining gap before declaring the milestone complete. When models change, revisit [the relevant comparisons](research.md#questions-for-model-upgrades) before carrying optional assistance forward.
 
 The original kernel-first ordering remains necessary for real execution authority. However, a read-only question-answering alpha can safely appear before isolation because it has no shell execution or workspace mutation. That alpha is a product-learning slice, not evidence that the execution kernel is complete. It still requires explicit provider/model approval, source-data disclosure approval, bounded requests, enforceable cost ceilings, timeout behavior, credential hygiene, sanitized errors, and accurate usage reporting. If a strict cost ceiling cannot be enforced, the route is blocked rather than allowed to run uncapped.
 
@@ -56,7 +58,7 @@ Treat this sequence as a proposal and subdivide further if a diff becomes hard t
 4. **PR #5 — isolated executor and snapshots.** Package 4: backend probing, disposable fixture execution, resource limits, cancellation, cleanup and change-set extraction. Acceptance: integration succeeds on an approved runtime or is honestly blocked; host input is unchanged.
 5. **PR #6 — first real coding task.** Package 5 plus the already validated provider dialect: model-driven execution, reviewable patch output and frozen-candidate verification. Acceptance: reference patch passes, original and decoy fail, stale evidence is rejected, and no host fallback exists.
 6. **PR #7 — personal use and usability improvements.** Run real owner-approved project tasks, diagnose failures, improve CLI errors and measure acceptance, revision, review time, interventions, duration and cost. Acceptance: the first personal-use evidence review is complete; it is product discovery, not statistical superiority evidence.
-7. **PR #8 — first optional Ganesh experiment.** Use an existing local service with a verified narrow project binding, explicit retrieval, citation opening, exposure observations and a memory-off comparison. Acceptance: memory-off makes zero service calls and credential breadth is independently established.
+7. **PR #8 — first optional Ganesh experiment.** Revisit the timing against [ADR 0003](decisions/0003-ganesh-service-boundary.md), which proposes reversible working context first. Use an existing local service with a verified narrow project binding, explicit retrieval, citation opening, exposure observations and a memory-off comparison. Check that memory-off makes zero service calls and verify credential scope independently. Report task outcomes and regressions separately from those mechanical checks.
 
 A fake-only pass cannot close the isolated execution milestone. If the container runtime is missing, record the integration test as blocked. Do not install or start services automatically.
 

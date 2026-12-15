@@ -27,17 +27,21 @@ Use serde and serde_json for versioned data. Tokio is justified once the control
 
 Revisit each row when measurements or operational failures show that its simplifying assumption no longer holds.
 
-For M1 propose one JSON-lines event file per run plus immutable artifacts for binary or oversized output. The [commit order](#durable-observations) applies before any real dispatch; the first scripted slice tests the same ordering in memory.
+For M1 propose one JSON-lines event file per run plus immutable artifacts for binary or oversized output. The [commit order](#durable-observations) applies before dispatching real execution actions. The offline tests cover controller transitions and settlement counts. Durable intent, artifact ordering and recovery remain untested.
 
 The implemented PR #2 controller clones the complete in-memory turn history for each provider request, and the scripted provider clones that request again for inspection. This is acceptable for the tiny bounded demo but makes cumulative copying and retention grow quadratically with transcript length. Revisit the representation before long-running live sessions, large observations, durable journaling or derived context projection, or when memory or latency measurements show a cost; do not add shared persistent collections prematurely.
 
 ### Provider contract
 
+Keep provider-specific encodings at the adapter boundary. On a model change, rebuild the working view from authorized evidence and recheck current scope, revision and disclosure permissions. Preserve the original observations under the retention policy. A model may reorganize its view without rewriting history, inheriting a previous provider's permissions or making an old check current again.
+
 Input is an ordered list of role-tagged parts, tool schemas, a context reserve, explicit settings and request ID. Output is one of `Action(call_id, exec)`, `Final(text)`, `Refusal`, `Truncated` or a typed failure, with metering and provider finish reason. Keep opaque provider continuation fields when required. Reject unsupported role mappings, partial arguments, duplicate IDs, ambiguous mixed final/action messages and multiple calls atomically. No implicit retry, provider switching or text-to-shell fallback.
 
 The controller accepts a typed request and produces a decision before any effect. Keep the first command schema to a nonempty command string and an optional positive timeout bounded by the remaining task deadline. Fix the working directory and environment in the task definition. Start a fresh shell for each call against the same disposable files. State such as the current process directory does not survive. Return the correlated exit reason, stdout and stderr separately. Preserve bytes locally and make any text decoding loss explicit.
 
-Propose one non-streaming OpenAI-compatible chat tool-call dialect to match the existing evaluation route, conditional on a wire fixture proving compatibility. Record actual outgoing settings as well as requested settings. A missing sampling field is unknown. The first model sees a descriptive prompt, user goal, applicable instructions, one execution operation with command and bounded timeout, observations and a small meter. The tool executes inside the isolated environment. Normal final text requests completion. The tool list is generated from the same definitions used for validation. Test names and references in rendered text.
+Propose one non-streaming OpenAI-compatible chat dialect, conditional on a wire fixture proving compatibility. Record actual outgoing settings as well as requested settings. A missing sampling field is unknown.
+
+The proposed read-only alpha takes one question and explicitly selected files. Expose no tools and reject action requests. For the later coding workflow, add one isolated execution operation with a command and bounded timeout, observations and a small meter. Generate the tool list from the same definitions used for validation. Test names and references in rendered text. Normal final text requests completion.
 
 ## Transitions and obligations
 

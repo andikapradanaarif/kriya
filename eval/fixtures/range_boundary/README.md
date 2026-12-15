@@ -24,8 +24,9 @@ control uses `exit=2`. The reference observation is evaluated with simulated
 checker exit 0. The original and decoy negative controls are evaluated with
 simulated checker exit 1. The malformed and missing observation files are
 evaluated with exit 0 so grammar and coverage failures are isolated from the
-runner exit. The observation files are inputs to oracle tests only. Nothing in
-this PR executes the shell scripts or the observations.
+runner exit. The oracle tests use these observation files. The offline demo
+also supplies the reference observation as the fake executor's check result.
+Neither the tests nor the demo execute the shell scripts.
 
 ## Candidates
 
