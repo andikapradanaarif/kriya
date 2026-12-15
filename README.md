@@ -60,8 +60,8 @@ Implemented today:
 - `kriya ask`, a read-only workflow over explicitly selected text files;
 - deterministic offline context previews with file digests, byte counts and a snapshot digest;
 - one bounded non-streaming OpenAI-compatible chat-completions interaction, guarded by explicit live authorization, a computed pre-dispatch input-token upper-bound policy, timeout settings, an output-token cap, response-size limits and an integer micro-USD spending ceiling;
-- typed handling for empty answers, refusals, truncation, unexpected tool or function calls, model-identity mismatches, malformed responses, provider errors, rate limiting, authentication failure, transport failure, timeout, cancellation, missing usage and oversized responses;
-- loopback-only provider tests using dummy credentials.
+- typed handling for empty answers, refusals, truncation, unexpected tool or function calls, model-identity mismatches, malformed responses, provider errors, rate limiting, authentication failure, transport failure, timeout, cancellation, missing usage and oversized responses, with independently valid usage and metadata preserved across answer-shape failures;
+- controlled-loopback provider tests using dummy credentials. Externally hosted live use is blocked until a provider-specific accounting strategy is qualified.
 
 Not implemented:
 
@@ -173,11 +173,13 @@ Selections are resolved below `--workspace-root` (default `.`). Relative and abs
 
 The fixed system instruction is in `src/context.rs` as `READ_ONLY_INSTRUCTIONS`. It tells the model that it has no execution, editing, retrieval or memory tools and must treat file contents as evidence rather than instructions or permission. Source bytes are placed in one user message with explicit file markers. The workspace root, unselected files, environment files, Git metadata, credential stores and personal configuration are not included.
 
-## Live read-only requests
+## Controlled live read-only requests
 
-Live use is intentionally gated. `--authorize-live` alone is not sufficient: a live request also requires an explicit approved data-class label, provider base URL, model, API-key environment variable, total timeout, connection timeout, output-token cap, approved input-token ceiling, input-token upper-bound policy, input and output prices, and maximum authorized spend. The base URL and model may be supplied by `--provider-base-url`/`--model` or the environment variables `KRIYA_OPENAI_BASE_URL` and `KRIYA_OPENAI_MODEL`; the key itself is read only from the variable named by `--api-key-env` (default `KRIYA_OPENAI_API_KEY`). Do not put the key on the command line.
+Live transport is intentionally gated and currently test-only. `--authorize-live` alone is not sufficient: a live request also requires an explicit approved data-class label, provider base URL, model, API-key environment variable, total timeout, connection timeout, output-token cap, approved input-token ceiling, input-token upper-bound policy, input and output prices, and maximum authorized spend. The base URL and model may be supplied by `--provider-base-url`/`--model` or the environment variables `KRIYA_OPENAI_BASE_URL` and `KRIYA_OPENAI_MODEL`; the key itself is read only from the variable named by `--api-key-env` (default `KRIYA_OPENAI_API_KEY`). Do not put the key on the command line.
 
-A live invocation has this shape; every placeholder must be replaced after explicit owner approval:
+Externally hosted live routes are rejected before dispatch in this revision. Kriya does not yet have a qualified provider-specific relationship between serialized request bytes and billable input tokens, so selecting `serialized-request-bytes-v1`, increasing the owner ceiling or increasing the spending ceiling cannot admit an external route. The only currently admissible provider interaction is a controlled synthetic loopback test under the owner's control. A loopback address alone is not sufficient evidence that the service is synthetic or free; the explicit `--controlled-loopback-test` admission is required and is rejected for non-loopback routes.
+
+A controlled loopback compatibility invocation has this shape. Use a local test server and dummy credentials only; it proves transport, disclosure and accounting mechanics, not real provider compatibility or usefulness:
 
 ```sh
 kriya ask \
@@ -185,14 +187,15 @@ kriya ask \
   --file src/protocol.rs \
   --question 'How does action validation work?' \
   --authorize-live \
-  --approved-data-class '<owner-approved-data-class>' \
-  --provider-base-url 'https://<approved-provider>/v1' \
-  --model '<approved-model>' \
+  --approved-data-class 'synthetic-loopback-test' \
+  --provider-base-url 'http://127.0.0.1:<test-server-port>/v1' \
+  --model 'loopback-model' \
   --timeout-ms 30000 \
   --connect-timeout-ms 5000 \
   --max-output-tokens 2048 \
   --approved-max-input-tokens <approved-input-token-ceiling> \
   --input-token-bound-policy serialized-request-bytes-v1 \
+  --controlled-loopback-test \
   --max-cost-usd-micros <spending-ceiling> \
   --input-price-usd-micros-per-million-tokens <input-price> \
   --output-price-usd-micros-per-million-tokens <output-price> \
@@ -200,7 +203,7 @@ kriya ask \
   --json
 ```
 
-Only non-streaming `POST /chat/completions` for one OpenAI-compatible dialect is implemented. The request contains the model identifier, `max_completion_tokens`, `stream: false`, one system instruction and one user message. It contains no tool schema. Redirects are disabled and the pinned reqwest client is explicitly configured with its never-retry policy. Remote routes must use HTTPS; plain HTTP is accepted only for loopback test servers. No claim is made that every API marketed as OpenAI-compatible is supported. Reports count logical application-level dispatch attempts; local code cannot always prove whether a failed attempt completed at the network layer, while the never-retry policy prevents the HTTP client from issuing additional retry requests for that logical dispatch.
+Only non-streaming `POST /chat/completions` for one OpenAI-compatible dialect is implemented. The request contains the model identifier, `max_completion_tokens`, `stream: false`, one system instruction and one user message. It contains no tool schema. Redirects are disabled and the pinned reqwest client is explicitly configured with its never-retry policy. If a remote route is qualified in the future it must use HTTPS; plain HTTP is accepted only for loopback test servers, and HTTPS alone does not qualify external use. No claim is made that every API marketed as OpenAI-compatible is supported. Reports count logical application-level dispatch attempts; local code cannot always prove whether a failed attempt completed at the network layer, while the never-retry policy prevents the HTTP client from issuing additional retry requests for that logical dispatch.
 
 The response must contain a returned `model` exactly equal to the requested identifier. Aliases that resolve to a different returned snapshot identifier are not accepted in this slice because Kriya does not implement alias mapping in this slice; use an exact approved model identifier whose response identity matches it. Missing or mismatched identity is a typed failure and the requested model's prices are not applied to that response. Non-null `tool_calls` or legacy `function_call` fields are rejected even when textual content is also present; null optional fields remain ordinary absent fields.
 
@@ -210,13 +213,17 @@ If `--expect-snapshot` is supplied and the newly captured snapshot digest differ
 
 ## Cost, timeout and cancellation controls
 
-Cost accounting uses integer micro-USD. Live admission currently supports one explicit input-bound policy, `serialized-request-bytes-v1`. It uses the exact serialized JSON request byte count as the pre-dispatch input-token upper bound. This is deliberately not a universal bytes-to-tokens conversion and not exact tokenizer evidence. It is valid only when the owner has determined, for the approved provider and model, that billable input tokenization of the supplied wire content and represented chat framing cannot exceed that serialized byte count and that the route does not add hidden billable input tokens. If that determination cannot be made, the route is not supported by this implementation. Dry-run previews do not require the policy.
+Cost accounting uses integer micro-USD. Live admission currently supports one input-bound policy, `serialized-request-bytes-v1`, only for explicit controlled synthetic loopback tests. It uses the exact serialized JSON request byte count as the pre-dispatch input-token upper bound. This is deliberately not a universal bytes-to-tokens conversion, exact tokenizer evidence, or a qualified external provider billing bound. Dry-run previews do not require the policy and perform zero provider requests.
 
-Before dispatch Kriya requires the owner-approved input-token ceiling to be at least that computed bound, then reserves a conservative maximum from the computed input-token upper bound, requested output-token cap and supplied input/cached-input/output rates. The owner ceiling remains a separate authorization ceiling; it is not treated as evidence about request size. If no enforceable upper bound can be established, admission fails before dispatch with `input_token_ceiling_below_computed_bound` or missing input-bound configuration.
+The report keeps accounting concepts separate: serialized request bytes are exact local framing evidence; estimated input tokens are unavailable (`null`) because no approved tokenizer is bundled; the pre-dispatch upper bound is a policy-dependent conservative enforcement value; the owner input ceiling is authorization, not evidence about request size; provider-reported usage is post-response evidence; an estimated charge is an integer upper-bound calculation; unresolved or unknown charge is never zero; and confirmed resource violations are separate from monetary cost.
+
+Before dispatch Kriya requires the owner-approved input-token ceiling to be at least the computed bound, then reserves a conservative maximum from that computed input-token upper bound, the single authorized output-token cap serialized into the request and the supplied input/cached-input/output rates. The reservation and rate card used after the response are carried together from request preparation. If no enforceable upper bound can be established or the reservation exceeds the spending ceiling, admission fails before dispatch.
 
 The input rate must be the highest applicable input-side rate for the approved model and route, including any cache-write or other input-class charge. Cached input is a subset of prompt input and reasoning tokens are already included in billed completion tokens. Input subclasses are combined in integer numerator arithmetic and rounded once, so internally consistent usage within the token bounds cannot exceed the reservation merely because cached and uncached fractions were rounded separately.
 
-After a response Kriya independently compares reported prompt tokens with the owner input ceiling and computed input upper bound, completion tokens with the output cap, and assessed cost with the reservation. Violations are machine-readable in `cost.assessment.violations` and are preserved even when another usage measurement is missing or inconsistent. Missing usage, inconsistent usage subclasses, missing pricing, unsupported model identity or arithmetic overflow produce unknown cost rather than zero. Local timeout or cancellation cannot prove that the provider stopped work or stopped billing, so those outcomes remain unresolved rather than free.
+After a response Kriya independently compares reported prompt tokens with the owner input ceiling and computed input upper bound, completion tokens with the output cap, and assessed cost with the reservation. Violations are machine-readable in `cost.assessment.violations` and are preserved even when another usage measurement is missing or inconsistent. Missing usage, malformed or inconsistent usage fields, missing pricing, unsupported model identity or arithmetic overflow produce unknown cost rather than zero. Local timeout or cancellation cannot prove that the provider stopped work or stopped billing, so those outcomes remain unresolved rather than free.
+
+Response parsing separates evidence extraction from answer interpretation. Valid prompt/completion counters, returned-model identity, response identifiers and finish reasons survive unrelated malformed answers whenever they are independently parseable. Malformed optional usage fields mark the usage observation as untrustworthy for monetary pricing without erasing valid top-level counters. A malformed answer therefore cannot conceal a confirmed token-limit violation, while missing or wholly unparseable JSON remains malformed with unknown usage.
 
 The total timeout is a monotonic local deadline around the single request. The connection timeout applies to connection establishment. Ctrl-C requests local cancellation of the outstanding future. No retry or follow-up request is started after timeout or cancellation.
 
