@@ -305,28 +305,57 @@ pub struct ProviderExchangeMetadata {
     pub finish_reason: Option<String>,
     pub request_bytes: usize,
     pub response_bytes: usize,
-    pub network_requests: usize,
+    pub dispatch_attempts: usize,
     pub duration_ms: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AskProviderOutcome {
-    Answer { answer: String },
-    Refusal { refusal: String },
-    Truncated { partial_answer: String },
+    Answer {
+        answer: String,
+    },
+    Refusal {
+        refusal: String,
+    },
+    Truncated {
+        partial_answer: String,
+    },
     EmptyAnswer,
     UnexpectedToolCall,
-    MalformedResponse { detail: String },
-    UnsupportedResponseShape { detail: String },
-    RedirectRejected { status: u16 },
-    RateLimited { status: u16 },
-    AuthenticationFailure { status: u16 },
-    ProviderFailure { status: u16 },
-    TransportFailure { detail: String },
-    Timeout { after_ms: u64 },
+    MissingModelIdentity,
+    UnexpectedModelIdentity {
+        requested_model: String,
+        returned_model: String,
+    },
+    MalformedResponse {
+        detail: String,
+    },
+    UnsupportedResponseShape {
+        detail: String,
+    },
+    RedirectRejected {
+        status: u16,
+    },
+    RateLimited {
+        status: u16,
+    },
+    AuthenticationFailure {
+        status: u16,
+    },
+    ProviderFailure {
+        status: u16,
+    },
+    TransportFailure {
+        detail: String,
+    },
+    Timeout {
+        after_ms: u64,
+    },
     Cancelled,
-    OversizedResponse { limit: usize },
+    OversizedResponse {
+        limit: usize,
+    },
 }
 
 impl AskProviderOutcome {
@@ -363,12 +392,13 @@ pub async fn invoke_openai_chat_completion(
 ) -> ProviderExchange {
     let started = Instant::now();
     let request_bytes = request.len();
-    let network_requests = Arc::new(AtomicUsize::new(0));
-    let observed_requests = Arc::clone(&network_requests);
+    let dispatch_attempts = Arc::new(AtomicUsize::new(0));
+    let observed_requests = Arc::clone(&dispatch_attempts);
 
     let outcome_and_response = async move {
         let client = match Client::builder()
             .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
             .no_proxy()
             .connect_timeout(config.connect_timeout)
             .build()
@@ -503,7 +533,7 @@ pub async fn invoke_openai_chat_completion(
             );
         }
 
-        match parse_success_body(&body) {
+        match parse_success_body(&body, config.model()) {
             Ok(parsed) => (
                 parsed.outcome,
                 parsed.usage,
@@ -539,7 +569,7 @@ pub async fn invoke_openai_chat_completion(
             finish_reason,
             request_bytes,
             response_bytes,
-            network_requests: network_requests.load(Ordering::SeqCst),
+            dispatch_attempts: dispatch_attempts.load(Ordering::SeqCst),
             duration_ms: started.elapsed().as_millis() as u64,
         },
         usage,
@@ -571,7 +601,10 @@ struct ParsedSuccess {
     finish_reason: Option<String>,
 }
 
-fn parse_success_body(body: &[u8]) -> Result<ParsedSuccess, AskProviderOutcome> {
+fn parse_success_body(
+    body: &[u8],
+    requested_model: &str,
+) -> Result<ParsedSuccess, AskProviderOutcome> {
     let value: Value =
         serde_json::from_slice(body).map_err(|_| AskProviderOutcome::MalformedResponse {
             detail: "response body is not valid JSON".to_string(),
@@ -588,6 +621,26 @@ fn parse_success_body(body: &[u8]) -> Result<ParsedSuccess, AskProviderOutcome> 
         None | Some(Value::Null) => None,
         Some(raw_usage) => Some(parse_usage(raw_usage)?),
     };
+
+    let identity_outcome = match model.as_deref() {
+        None => Some(AskProviderOutcome::MissingModelIdentity),
+        Some(returned_model) if returned_model != requested_model => {
+            Some(AskProviderOutcome::UnexpectedModelIdentity {
+                requested_model: requested_model.to_string(),
+                returned_model: returned_model.to_string(),
+            })
+        }
+        Some(_) => None,
+    };
+    if let Some(outcome) = identity_outcome {
+        return Ok(ParsedSuccess {
+            outcome,
+            usage,
+            model,
+            response_id,
+            finish_reason: None,
+        });
+    }
 
     let choices = object
         .get("choices")
@@ -651,6 +704,9 @@ fn parse_success_body(body: &[u8]) -> Result<ParsedSuccess, AskProviderOutcome> 
     let has_tool_call = message
         .get("tool_calls")
         .is_some_and(|value| !value.is_null())
+        || message
+            .get("function_call")
+            .is_some_and(|value| !value.is_null())
         || finish_reason.as_deref() == Some("tool_calls")
         || finish_reason.as_deref() == Some("function_call");
     if has_tool_call {

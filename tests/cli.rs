@@ -63,6 +63,7 @@ fn ask_help_describes_the_read_only_workflow() {
     assert!(text.contains("--dry-run"));
     assert!(text.contains("--authorize-live"));
     assert!(text.contains("--approved-max-input-tokens"));
+    assert!(text.contains("--input-token-bound-policy"));
 }
 
 #[test]
@@ -189,7 +190,7 @@ fn ask_dry_run_previews_context_without_credentials_or_network() {
     let text = stdout(&output);
     assert!(text.contains("Mode                      Dry run"));
     assert!(text.contains("src/a.rs"));
-    assert!(text.contains("Network requests            0"));
+    assert!(text.contains("Dispatch attempts             0"));
     assert!(text.contains("Tool execution              disabled"));
     assert!(text.contains("Workspace mutation          disabled"));
     assert!(text.contains("Input tokens                unknown"));
@@ -222,7 +223,7 @@ fn ask_dry_run_json_is_one_machine_readable_value_and_omits_file_contents() {
     assert_eq!(value["schema_version"], "kriya.ask.v1");
     assert_eq!(value["mode"], "dry_run");
     assert_eq!(value["status"], "preview");
-    assert_eq!(value["network_requests"], 0);
+    assert_eq!(value["dispatch_attempts"], 0);
     assert_eq!(value["context"]["transformation"], "none");
     assert_eq!(value["context"]["file_count"], 1);
     assert_eq!(value["safety"]["tool_execution"], false);
@@ -279,7 +280,7 @@ fn unsupported_selection_fails_before_any_transmission() {
 }
 
 #[test]
-fn json_validation_failure_is_structured_and_has_no_network_requests() {
+fn json_validation_failure_is_structured_and_has_no_dispatch_attempts() {
     let temp = tempfile::tempdir().unwrap();
     let root = canonical(&temp);
 
@@ -300,7 +301,7 @@ fn json_validation_failure_is_structured_and_has_no_network_requests() {
     let value: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["status"], "failed");
     assert_eq!(value["error"]["kind"], "missing_file");
-    assert_eq!(value["network_requests"], 0);
+    assert_eq!(value["dispatch_attempts"], 0);
     assert_eq!(value["cost"]["assessment"]["status"], "not_applicable");
 }
 
@@ -348,7 +349,7 @@ fn authorized_live_mode_reports_missing_provider_configuration_before_dispatch()
     assert!(stderr(&output).is_empty());
     let value: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["error"]["kind"], "missing_provider_configuration");
-    assert_eq!(value["network_requests"], 0);
+    assert_eq!(value["dispatch_attempts"], 0);
 }
 
 #[test]
@@ -397,7 +398,7 @@ fn snapshot_mismatch_prevents_transmission() {
     assert!(!output.status.success());
     let value: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["error"]["kind"], "snapshot_mismatch");
-    assert_eq!(value["network_requests"], 0);
+    assert_eq!(value["dispatch_attempts"], 0);
 }
 
 #[test]
@@ -424,5 +425,5 @@ fn serialized_request_size_limit_is_enforced_offline() {
     assert_eq!(output.status.code(), Some(4));
     let value: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["error"]["kind"], "serialized_request_too_large");
-    assert_eq!(value["network_requests"], 0);
+    assert_eq!(value["dispatch_attempts"], 0);
 }

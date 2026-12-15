@@ -164,6 +164,8 @@ fn live_args(root: &str, address: SocketAddr, json: bool) -> Vec<String> {
         "16".to_string(),
         "--approved-max-input-tokens".to_string(),
         "10000".to_string(),
+        "--input-token-bound-policy".to_string(),
+        "serialized-request-bytes-v1".to_string(),
         "--max-cost-usd-micros".to_string(),
         "20000".to_string(),
         "--input-price-usd-micros-per-million-tokens".to_string(),
@@ -258,8 +260,8 @@ fn successful_cli_loopback_request_is_bounded_sanitized_and_machine_readable() {
     let value: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(value["schema_version"], "kriya.ask.v1");
     assert_eq!(value["mode"], "live");
-    assert_eq!(value["status"], "answer");
-    assert_eq!(value["network_requests"], 1);
+    assert_eq!(value["status"], "success");
+    assert_eq!(value["dispatch_attempts"], 1);
     assert_eq!(value["outcome"]["kind"], "answer");
     assert_eq!(
         value["outcome"]["answer"],
@@ -274,7 +276,21 @@ fn successful_cli_loopback_request_is_bounded_sanitized_and_machine_readable() {
         "estimated_upper_bound"
     );
     assert_eq!(value["cost"]["assessment"]["amount_usd_micros"], 107);
-    assert_eq!(value["cost"]["reservation"]["total_cost_usd_micros"], 10016);
+    assert_eq!(
+        value["cost"]["reservation"]["owner_input_token_ceiling"],
+        10_000
+    );
+    assert_eq!(
+        value["cost"]["reservation"]["input_token_upper_bound"],
+        value["sizes"]["serialized_request_bytes"]
+    );
+    let serialized_request_bytes = value["sizes"]["serialized_request_bytes"].as_u64().unwrap();
+    assert_eq!(
+        value["cost"]["reservation"]["total_cost_usd_micros"]
+            .as_u64()
+            .unwrap(),
+        serialized_request_bytes + 16
+    );
 
     let captured = server
         .captured
@@ -304,6 +320,7 @@ fn live_requires_explicit_deadline_output_limit_and_data_class() {
         "--connect-timeout-ms",
         "--max-output-tokens",
         "--approved-data-class",
+        "--input-token-bound-policy",
     ] {
         let (_temp, root) = workspace();
         let server = start_server("200 OK", success_body("must not be used", true));
@@ -361,7 +378,7 @@ fn cost_ceiling_excess_blocks_the_request_before_transmission() {
     assert!(stderr(&output).is_empty());
     let value: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["error"]["kind"], "cost_ceiling_exceeded");
-    assert_eq!(value["network_requests"], 0);
+    assert_eq!(value["dispatch_attempts"], 0);
     thread::sleep(Duration::from_millis(25));
     assert_eq!(server.count.load(Ordering::SeqCst), 0);
 }
@@ -386,7 +403,7 @@ fn provider_error_is_typed_sanitized_and_does_not_echo_secret_bodies() {
     let value: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(value["outcome"]["kind"], "rate_limited");
     assert_eq!(value["outcome"]["status"], 429);
-    assert_eq!(value["network_requests"], 1);
+    assert_eq!(value["dispatch_attempts"], 1);
     let _captured = server
         .captured
         .recv_timeout(Duration::from_secs(2))
@@ -401,9 +418,10 @@ fn missing_usage_is_null_and_cost_is_unknown_not_zero() {
 
     let output = run_live(&args);
 
-    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(7));
     let value: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(value["status"], "answer");
+    assert_eq!(value["status"], "accounting_unresolved");
     assert!(value["usage"].is_null());
     assert_eq!(
         value["cost"]["assessment"]["status"],
@@ -429,7 +447,7 @@ fn rejected_live_selection_produces_zero_provider_requests() {
     assert_eq!(output.status.code(), Some(3));
     let value: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["error"]["kind"], "missing_file");
-    assert_eq!(value["network_requests"], 0);
+    assert_eq!(value["dispatch_attempts"], 0);
     thread::sleep(Duration::from_millis(25));
     assert_eq!(server.count.load(Ordering::SeqCst), 0);
 }
@@ -454,7 +472,146 @@ fn changed_file_invalidates_the_expected_snapshot_before_transmission() {
     assert_eq!(output.status.code(), Some(3));
     let value: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["error"]["kind"], "snapshot_mismatch");
-    assert_eq!(value["network_requests"], 0);
+    assert_eq!(value["dispatch_attempts"], 0);
     thread::sleep(Duration::from_millis(25));
     assert_eq!(server.count.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn input_ceiling_below_assembled_request_bound_blocks_before_transmission() {
+    let (_temp, root) = workspace();
+    write_file(Path::new(&root), "src/selected.rs", &vec![b'x'; 2_612]);
+    let server = start_server("200 OK", usage_body(900, 7));
+    let mut args = live_args(&root, server.address, true);
+    let position = args
+        .iter()
+        .position(|arg| arg == "--approved-max-input-tokens")
+        .unwrap();
+    args[position + 1] = "1".to_string();
+
+    let output = run_live(&args);
+
+    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(4));
+    assert_eq!(server.count.load(Ordering::SeqCst), 0);
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["dispatch_attempts"], 0);
+    assert_eq!(
+        value["error"]["kind"],
+        "input_token_ceiling_below_computed_bound"
+    );
+}
+
+#[test]
+fn confirmed_cost_violation_with_textual_answer_is_operational_failure() {
+    let (_temp, root) = workspace();
+    let expensive_usage = r#"{"model":"loopback-model","choices":[{"message":{"role":"assistant","content":"expensive answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":20000,"total_tokens":20100}}"#.to_string();
+    let server = start_server("200 OK", expensive_usage);
+    let args = live_args(&root, server.address, true);
+
+    let output = run_live(&args);
+
+    assert!(
+        !output.status.success(),
+        "a confirmed cost-control violation must not return operational success"
+    );
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["outcome"]["kind"], "answer");
+    assert_eq!(value["outcome"]["answer"], "expensive answer");
+    assert_eq!(output.status.code(), Some(8));
+    assert_eq!(value["status"], "resource_violation");
+    assert_eq!(
+        value["cost"]["assessment"]["resource_compliance"],
+        "violation"
+    );
+    let violations = value["cost"]["assessment"]["violations"]
+        .as_array()
+        .unwrap();
+    assert!(violations
+        .iter()
+        .any(|violation| violation["kind"] == "output_token_ceiling_exceeded"));
+    assert!(violations
+        .iter()
+        .any(|violation| violation["kind"] == "cost_reservation_exceeded"));
+}
+
+fn usage_body(prompt_tokens: u64, completion_tokens: u64) -> String {
+    format!(
+        r#"{{"model":"loopback-model","choices":[{{"message":{{"role":"assistant","content":"resource answer"}},"finish_reason":"stop"}}],"usage":{{"prompt_tokens":{prompt_tokens},"completion_tokens":{completion_tokens},"total_tokens":{}}}}}"#,
+        prompt_tokens + completion_tokens
+    )
+}
+
+fn zeroed_price_arguments(args: &mut [String]) {
+    for flag in [
+        "--input-price-usd-micros-per-million-tokens",
+        "--output-price-usd-micros-per-million-tokens",
+    ] {
+        let position = args.iter().position(|arg| arg == flag).unwrap();
+        args[position + 1] = "0".to_string();
+    }
+}
+
+#[test]
+fn input_and_output_violations_are_operational_failures_even_without_cost_excess() {
+    for (prompt_tokens, completion_tokens, expected_kind) in [
+        (10_001, 1, "input_token_ceiling_exceeded"),
+        (100, 17, "output_token_ceiling_exceeded"),
+    ] {
+        let (_temp, root) = workspace();
+        let server = start_server("200 OK", usage_body(prompt_tokens, completion_tokens));
+        let mut args = live_args(&root, server.address, true);
+        zeroed_price_arguments(&mut args);
+
+        let output = run_live(&args);
+
+        assert!(!output.status.success());
+        assert_eq!(output.status.code(), Some(8));
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(value["status"], "resource_violation");
+        assert_eq!(value["outcome"]["kind"], "answer");
+        assert_eq!(
+            value["cost"]["assessment"]["status"],
+            "estimated_upper_bound"
+        );
+        assert_eq!(
+            value["cost"]["assessment"]["resource_compliance"],
+            "violation"
+        );
+        let violations = value["cost"]["assessment"]["violations"]
+            .as_array()
+            .unwrap();
+        assert!(violations
+            .iter()
+            .any(|violation| violation["kind"] == expected_kind));
+    }
+}
+
+#[test]
+fn unexpected_returned_model_is_not_priced_with_requested_model_rates() {
+    let (_temp, root) = workspace();
+    let mismatched = success_body("wrong model answer", true).replace(
+        r#""model":"loopback-model""#,
+        r#""model":"completely-different-model""#,
+    );
+    let server = start_server("200 OK", mismatched);
+    let args = live_args(&root, server.address, true);
+
+    let output = run_live(&args);
+
+    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(1));
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["status"], "failed");
+    assert_eq!(value["outcome"]["kind"], "unexpected_model_identity");
+    assert_eq!(value["provider"]["requested_model"], "loopback-model");
+    assert_eq!(
+        value["provider"]["returned_model"],
+        "completely-different-model"
+    );
+    assert_eq!(
+        value["cost"]["assessment"]["status"],
+        "unknown_unsupported_model_identity"
+    );
+    assert!(value["cost"]["assessment"]["amount_usd_micros"].is_null());
 }

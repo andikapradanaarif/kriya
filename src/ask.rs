@@ -1,6 +1,7 @@
 use crate::accounting::{
-    assess_usage_cost, reserve_request_cost, AccountingError, CostAssessment, CostAuthorization,
-    CostReservation, CostStatus, RateCard, UsageObservation,
+    assess_usage_cost, assess_usage_cost_without_supported_pricing, reserve_request_cost,
+    AccountingError, CostAssessment, CostAuthorization, CostReservation, CostStatus,
+    InputTokenBoundPolicy, InputTokenUpperBound, RateCard, ResourceCompliance, UsageObservation,
 };
 use crate::context::{ContextError, ContextLimits, ContextPreview, ContextSnapshot};
 use crate::openai::{
@@ -20,11 +21,23 @@ pub enum AskFailure {
     Context(ContextError),
     ConflictingModeFlags,
     LiveAuthorizationRequired,
-    MissingProviderConfiguration { setting: &'static str },
+    MissingProviderConfiguration {
+        setting: &'static str,
+    },
     ProviderConfig(crate::openai::ProviderConfigError),
     Accounting(AccountingError),
-    RequestSerialization { detail: String },
-    SerializedRequestTooLarge { limit: usize, actual: usize },
+    RequestSerialization {
+        detail: String,
+    },
+    SerializedRequestTooLarge {
+        limit: usize,
+        actual: usize,
+    },
+    InputTokenCeilingBelowComputedBound {
+        approved_tokens: u64,
+        computed_bound_tokens: u64,
+        policy: InputTokenBoundPolicy,
+    },
 }
 
 impl AskFailure {
@@ -37,12 +50,19 @@ impl AskFailure {
             Self::ProviderConfig(error) => error.kind(),
             Self::Accounting(error) => match error {
                 AccountingError::ZeroInputTokenCeiling => "zero_input_token_ceiling",
+                AccountingError::ZeroInputTokenUpperBound => "zero_input_token_upper_bound",
+                AccountingError::InputTokenCeilingBelowUpperBound { .. } => {
+                    "input_token_ceiling_below_computed_bound"
+                }
                 AccountingError::ZeroOutputTokenCeiling => "zero_output_token_ceiling",
                 AccountingError::ArithmeticOverflow => "cost_arithmetic_overflow",
                 AccountingError::ReservationExceedsCeiling { .. } => "cost_ceiling_exceeded",
             },
             Self::RequestSerialization { .. } => "request_serialization_failed",
             Self::SerializedRequestTooLarge { .. } => "serialized_request_too_large",
+            Self::InputTokenCeilingBelowComputedBound { .. } => {
+                "input_token_ceiling_below_computed_bound"
+            }
         }
     }
 
@@ -77,6 +97,14 @@ impl fmt::Display for AskFailure {
             Self::SerializedRequestTooLarge { limit, actual } => write!(
                 f,
                 "serialized provider request is {actual} bytes, exceeding the {limit}-byte limit; no request was sent"
+            ),
+            Self::InputTokenCeilingBelowComputedBound {
+                approved_tokens,
+                computed_bound_tokens,
+                policy,
+            } => write!(
+                f,
+                "approved input-token ceiling is {approved_tokens}, below the computed {computed_bound_tokens}-token upper bound established by policy {policy}; no billed request was sent"
             ),
         }
     }
@@ -113,10 +141,12 @@ pub enum AskMode {
 #[serde(rename_all = "snake_case")]
 pub enum AskStatus {
     Preview,
-    Answer,
-    Refusal,
-    Truncated,
+    Success,
     Failed,
+    Timeout,
+    Cancelled,
+    AccountingUnresolved,
+    ResourceViolation,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -171,7 +201,8 @@ pub struct ProviderReport {
     pub finish_reason: Option<String>,
     pub request_bytes: usize,
     pub response_bytes: usize,
-    pub network_requests: usize,
+    pub dispatch_attempts: usize,
+    pub network_request_counting: String,
     pub duration_ms: u64,
     pub timeout_ms: u64,
     pub connect_timeout_ms: u64,
@@ -196,7 +227,8 @@ impl ProviderReport {
             finish_reason: metadata.finish_reason.clone(),
             request_bytes: metadata.request_bytes,
             response_bytes: metadata.response_bytes,
-            network_requests: metadata.network_requests,
+            dispatch_attempts: metadata.dispatch_attempts,
+            network_request_counting: "logical application-level dispatch attempts are counted; actual network-layer request completion cannot always be measured locally, and reqwest never-retry policy prevents client-initiated retry requests".to_string(),
             duration_ms: metadata.duration_ms,
             timeout_ms: config.timeout().as_millis() as u64,
             connect_timeout_ms: config.connect_timeout().as_millis() as u64,
@@ -226,7 +258,7 @@ pub struct AskReport {
     pub sizes: Option<AskSizeReport>,
     pub limits: ContextLimits,
     pub safety: SafetyReport,
-    pub network_requests: usize,
+    pub dispatch_attempts: usize,
     pub provider: Option<ProviderReport>,
     pub outcome: Option<AskProviderOutcome>,
     pub usage: Option<UsageObservation>,
@@ -239,9 +271,9 @@ pub fn prepare_live_request(
     config: &OpenAiCompatibleConfig,
     rates: &RateCard,
     authorization: CostAuthorization,
+    input_bound_policy: InputTokenBoundPolicy,
     limits: &ContextLimits,
 ) -> Result<(SerializedChatCompletionRequest, CostReservation), AskFailure> {
-    let reservation = reserve_request_cost(authorization, rates)?;
     let serialized =
         serialize_chat_completion_request(snapshot, config.model(), config.max_output_tokens())
             .map_err(|error| AskFailure::RequestSerialization {
@@ -253,6 +285,20 @@ pub fn prepare_live_request(
             actual: serialized.len(),
         });
     }
+
+    let input_upper_bound = match input_bound_policy {
+        InputTokenBoundPolicy::SerializedRequestBytesV1 => {
+            InputTokenUpperBound::serialized_request_bytes_v1(serialized.len())?
+        }
+    };
+    if authorization.approved_max_input_tokens < input_upper_bound.tokens {
+        return Err(AskFailure::InputTokenCeilingBelowComputedBound {
+            approved_tokens: authorization.approved_max_input_tokens,
+            computed_bound_tokens: input_upper_bound.tokens,
+            policy: input_upper_bound.policy,
+        });
+    }
+    let reservation = reserve_request_cost(authorization, input_upper_bound, rates)?;
     Ok((serialized, reservation))
 }
 
@@ -336,7 +382,7 @@ pub fn dry_run_report(
         sizes: Some(sizes),
         limits,
         safety: SafetyReport::read_only(),
-        network_requests: 0,
+        dispatch_attempts: 0,
         provider: None,
         outcome: None,
         usage: None,
@@ -369,17 +415,12 @@ pub fn live_report(
     approved_data_class: &str,
 ) -> AskReport {
     let LiveCostPolicy { rates, reservation } = cost_policy;
-    let status = match &exchange.outcome {
-        AskProviderOutcome::Answer { .. } => AskStatus::Answer,
-        AskProviderOutcome::Refusal { .. } => AskStatus::Refusal,
-        AskProviderOutcome::Truncated { .. } => AskStatus::Truncated,
-        _ => AskStatus::Failed,
-    };
     let assessment = cost_assessment_for_exchange(&exchange, &rates, &reservation);
+    let status = final_operational_status(&exchange.outcome, &assessment);
     let usage = exchange.usage;
     let outcome = exchange.outcome;
     let provider = ProviderReport::new(&exchange.metadata, config, approved_data_class);
-    let network_requests = provider.network_requests;
+    let dispatch_attempts = provider.dispatch_attempts;
 
     AskReport {
         schema_version: ASK_SCHEMA_VERSION.to_string(),
@@ -389,7 +430,7 @@ pub fn live_report(
         sizes: Some(sizes),
         limits,
         safety: SafetyReport::read_only(),
-        network_requests,
+        dispatch_attempts,
         provider: Some(provider),
         outcome: Some(outcome),
         usage,
@@ -399,7 +440,7 @@ pub fn live_report(
             reservation: Some(reservation),
             assessment,
             input_token_ceiling_basis:
-                "owner-approved model-specific ceiling supplied at invocation; no bundled tokenizer verifies it"
+                "owner-selected serialized-byte bound policy admits only requests at or below the computed upper bound; applicability to the provider/model is an owner authorization premise, not tokenizer verification"
                     .to_string(),
             currency_unit: "micro_usd".to_string(),
         },
@@ -412,7 +453,7 @@ fn cost_assessment_for_exchange(
     rates: &RateCard,
     reservation: &CostReservation,
 ) -> CostAssessment {
-    if exchange.metadata.network_requests == 0 {
+    if exchange.metadata.dispatch_attempts == 0 {
         return CostAssessment::not_applicable("no provider request was dispatched");
     }
     if matches!(
@@ -423,7 +464,64 @@ fn cost_assessment_for_exchange(
     ) {
         return CostAssessment::unresolved_remote_use();
     }
+    if matches!(
+        exchange.outcome,
+        AskProviderOutcome::MissingModelIdentity
+            | AskProviderOutcome::UnexpectedModelIdentity { .. }
+    ) {
+        return assess_usage_cost_without_supported_pricing(exchange.usage.as_ref(), reservation);
+    }
     assess_usage_cost(exchange.usage.as_ref(), Some(rates), reservation)
+}
+
+fn final_operational_status(
+    outcome: &AskProviderOutcome,
+    assessment: &CostAssessment,
+) -> AskStatus {
+    if assessment.resource_compliance == ResourceCompliance::Violation {
+        return AskStatus::ResourceViolation;
+    }
+    match outcome {
+        AskProviderOutcome::Answer { .. } => match assessment.status {
+            CostStatus::EstimatedUpperBound => AskStatus::Success,
+            CostStatus::UnknownMissingPricing
+            | CostStatus::UnknownMissingUsage
+            | CostStatus::UnknownIncompleteUsage
+            | CostStatus::UnknownInconsistentUsage
+            | CostStatus::UnknownArithmeticOverflow
+            | CostStatus::UnknownUnsupportedModelIdentity
+            | CostStatus::UnresolvedRemoteUse => AskStatus::AccountingUnresolved,
+            CostStatus::CostControlViolation => AskStatus::ResourceViolation,
+            CostStatus::NotApplicable => AskStatus::Failed,
+        },
+        AskProviderOutcome::Timeout { .. } => AskStatus::Timeout,
+        AskProviderOutcome::Cancelled => AskStatus::Cancelled,
+        AskProviderOutcome::Refusal { .. }
+        | AskProviderOutcome::Truncated { .. }
+        | AskProviderOutcome::EmptyAnswer
+        | AskProviderOutcome::UnexpectedToolCall
+        | AskProviderOutcome::MissingModelIdentity
+        | AskProviderOutcome::UnexpectedModelIdentity { .. }
+        | AskProviderOutcome::MalformedResponse { .. }
+        | AskProviderOutcome::UnsupportedResponseShape { .. }
+        | AskProviderOutcome::RedirectRejected { .. }
+        | AskProviderOutcome::RateLimited { .. }
+        | AskProviderOutcome::AuthenticationFailure { .. }
+        | AskProviderOutcome::ProviderFailure { .. }
+        | AskProviderOutcome::TransportFailure { .. }
+        | AskProviderOutcome::OversizedResponse { .. } => AskStatus::Failed,
+    }
+}
+
+pub fn operational_exit_code(status: AskStatus) -> u8 {
+    match status {
+        AskStatus::Preview | AskStatus::Success => 0,
+        AskStatus::Failed => 1,
+        AskStatus::Timeout => 5,
+        AskStatus::Cancelled => 6,
+        AskStatus::AccountingUnresolved => 7,
+        AskStatus::ResourceViolation => 8,
+    }
 }
 
 pub fn failure_report(mode: AskMode, limits: ContextLimits, failure: &AskFailure) -> AskReport {
@@ -435,7 +533,7 @@ pub fn failure_report(mode: AskMode, limits: ContextLimits, failure: &AskFailure
         sizes: None,
         limits,
         safety: SafetyReport::read_only(),
-        network_requests: 0,
+        dispatch_attempts: 0,
         provider: None,
         outcome: None,
         usage: None,
@@ -549,7 +647,7 @@ fn render_dry_run_human(report: &AskReport) -> String {
     write_line(&mut output, "Automatic retrieval         disabled");
     write_line(
         &mut output,
-        format!("Network requests            {}", report.network_requests),
+        format!("Dispatch attempts             {}", report.dispatch_attempts),
     );
     output
 }
@@ -557,6 +655,13 @@ fn render_dry_run_human(report: &AskReport) -> String {
 fn render_live_human(report: &AskReport) -> String {
     let mut output = String::new();
     write_line(&mut output, "Kriya — Read-only assistance");
+    write_line(
+        &mut output,
+        format!(
+            "Operational status          {}",
+            operational_status_name(report.status)
+        ),
+    );
     write_line(&mut output, "");
 
     match &report.outcome {
@@ -620,7 +725,7 @@ fn render_live_human(report: &AskReport) -> String {
         );
         write_line(
             &mut output,
-            format!("  Network requests {}", provider.network_requests),
+            format!("  Dispatch attempts {}", provider.dispatch_attempts),
         );
     }
 
@@ -647,6 +752,26 @@ fn render_live_human(report: &AskReport) -> String {
                 format_micro_usd(reservation.total_cost_usd_micros)
             ),
         );
+        write_line(
+            &mut output,
+            format!(
+                "  Input token ceiling  {} computed upper bound (owner ceiling {})",
+                reservation.input_token_upper_bound, reservation.owner_input_token_ceiling
+            ),
+        );
+        write_line(
+            &mut output,
+            format!(
+                "  Output token ceiling {}",
+                reservation.output_token_ceiling
+            ),
+        );
+    }
+    for violation in &report.cost.assessment.violations {
+        write_line(
+            &mut output,
+            format!("  Violation            {}", describe_violation(violation)),
+        );
     }
     write_line(
         &mut output,
@@ -656,6 +781,45 @@ fn render_live_human(report: &AskReport) -> String {
         ),
     );
     output
+}
+
+fn operational_status_name(status: AskStatus) -> &'static str {
+    match status {
+        AskStatus::Preview => "preview",
+        AskStatus::Success => "success",
+        AskStatus::Failed => "failed",
+        AskStatus::Timeout => "timeout",
+        AskStatus::Cancelled => "cancelled",
+        AskStatus::AccountingUnresolved => "accounting_unresolved",
+        AskStatus::ResourceViolation => "resource_violation",
+    }
+}
+
+fn describe_violation(violation: &crate::accounting::ResourceViolation) -> String {
+    match violation {
+        crate::accounting::ResourceViolation::InputTokenCeilingExceeded {
+            observed_tokens,
+            ceiling_tokens,
+        } => format!("input tokens {observed_tokens} exceeded owner ceiling {ceiling_tokens}"),
+        crate::accounting::ResourceViolation::InputTokenUpperBoundExceeded {
+            observed_tokens,
+            upper_bound_tokens,
+        } => format!(
+            "input tokens {observed_tokens} exceeded pre-dispatch upper bound {upper_bound_tokens}"
+        ),
+        crate::accounting::ResourceViolation::OutputTokenCeilingExceeded {
+            observed_tokens,
+            ceiling_tokens,
+        } => format!("output tokens {observed_tokens} exceeded ceiling {ceiling_tokens}"),
+        crate::accounting::ResourceViolation::CostReservationExceeded {
+            assessed_usd_micros,
+            reservation_usd_micros,
+        } => format!(
+            "assessed cost {} exceeded reservation {}",
+            format_micro_usd(*assessed_usd_micros),
+            format_micro_usd(*reservation_usd_micros)
+        ),
+    }
 }
 
 fn write_usage_line(output: &mut String, label: &str, value: Option<u64>) {
@@ -673,6 +837,8 @@ fn describe_cost(cost: &CostAssessment) -> String {
         CostStatus::UnknownMissingUsage => "unknown: missing usage",
         CostStatus::UnknownIncompleteUsage => "unknown: incomplete usage",
         CostStatus::UnknownInconsistentUsage => "unknown: inconsistent usage",
+        CostStatus::UnknownArithmeticOverflow => "unknown: arithmetic overflow",
+        CostStatus::UnknownUnsupportedModelIdentity => "unknown: unsupported model identity",
         CostStatus::CostControlViolation => "cost-control violation",
         CostStatus::UnresolvedRemoteUse => "unresolved remote use",
     };
@@ -686,8 +852,17 @@ fn describe_outcome_failure(outcome: &AskProviderOutcome) -> String {
     match outcome {
         AskProviderOutcome::EmptyAnswer => "provider returned an empty answer".to_string(),
         AskProviderOutcome::UnexpectedToolCall => {
-            "provider requested a tool call; tool execution is disabled".to_string()
+            "provider requested a tool or function call; action execution is disabled".to_string()
         }
+        AskProviderOutcome::MissingModelIdentity => {
+            "provider response omitted the returned model identity".to_string()
+        }
+        AskProviderOutcome::UnexpectedModelIdentity {
+            requested_model,
+            returned_model,
+        } => format!(
+            "provider returned model `{returned_model}` for requested model `{requested_model}`; exact identity is required"
+        ),
         AskProviderOutcome::MalformedResponse { detail }
         | AskProviderOutcome::UnsupportedResponseShape { detail }
         | AskProviderOutcome::TransportFailure { detail } => detail.clone(),

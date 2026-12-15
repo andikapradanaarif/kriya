@@ -1,7 +1,7 @@
-use crate::accounting::{CostAuthorization, RateCard};
+use crate::accounting::{CostAuthorization, InputTokenBoundPolicy, RateCard};
 use crate::ask::{
     dry_run_report, failure_report, live_report, live_size_report, measure_request_sizes,
-    prepare_live_request, render_ask_human, AskFailure, AskMode, AskReport,
+    operational_exit_code, prepare_live_request, render_ask_human, AskFailure, AskMode, AskReport,
 };
 use crate::context::{
     build_context_snapshot, validate_snapshot_identity, ContextLimits, ContextPreview,
@@ -10,7 +10,7 @@ use crate::controller::TerminalStatus;
 use crate::demo::{run_demo, DemoReport};
 use crate::executor::ExitStatus;
 use crate::openai::{invoke_openai_chat_completion, OpenAiCompatibleConfig};
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::env;
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -35,6 +35,22 @@ enum Commands {
     Demo(DemoArgs),
     /// Ask one read-only coding question over explicitly selected files.
     Ask(Box<AskArgs>),
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum InputTokenBoundPolicyArg {
+    /// Use the exact serialized JSON request byte count as a conservative input-token upper bound.
+    SerializedRequestBytesV1,
+}
+
+impl From<InputTokenBoundPolicyArg> for InputTokenBoundPolicy {
+    fn from(policy: InputTokenBoundPolicyArg) -> Self {
+        match policy {
+            InputTokenBoundPolicyArg::SerializedRequestBytesV1 => {
+                InputTokenBoundPolicy::SerializedRequestBytesV1
+            }
+        }
+    }
 }
 
 #[derive(Debug, Args)]
@@ -106,6 +122,11 @@ struct AskArgs {
     /// Owner-approved upper bound for input tokens on this model and route.
     #[arg(long)]
     approved_max_input_tokens: Option<u64>,
+
+    /// Owner-attested policy used to establish a pre-dispatch input-token upper bound.
+    /// serialized-request-bytes-v1 conservatively uses exact serialized request bytes and is not universal tokenizer evidence.
+    #[arg(long, value_enum)]
+    input_token_bound_policy: Option<InputTokenBoundPolicyArg>,
 
     /// Maximum authorized spend in integer micro-USD.
     #[arg(long)]
@@ -208,7 +229,6 @@ fn run_ask_command(args: AskArgs) -> ExitCode {
                 })
                 .await
             });
-            let exit = provider_exit_code(&exchange.outcome);
             let report = live_report(
                 preview,
                 sizes,
@@ -218,6 +238,7 @@ fn run_ask_command(args: AskArgs) -> ExitCode {
                 exchange,
                 &approved_data_class,
             );
+            let exit = ExitCode::from(operational_exit_code(report.status));
             print_ask_report(&report, args.json, exit)
         }
         Err(failure) => {
@@ -299,6 +320,12 @@ fn prepare_ask(args: &AskArgs, limits: &ContextLimits) -> Result<AskPlan, AskFai
         args.approved_max_input_tokens,
         "--approved-max-input-tokens",
     )?;
+    let input_bound_policy = args
+        .input_token_bound_policy
+        .map(InputTokenBoundPolicy::from)
+        .ok_or(AskFailure::MissingProviderConfiguration {
+            setting: "--input-token-bound-policy",
+        })?;
     let max_cost_usd_micros =
         required_live_value(args.max_cost_usd_micros, "--max-cost-usd-micros")?;
     let input_price = required_live_value(
@@ -340,8 +367,14 @@ fn prepare_ask(args: &AskArgs, limits: &ContextLimits) -> Result<AskPlan, AskFai
         max_output_tokens,
         max_cost_usd_micros,
     };
-    let (serialized, reservation) =
-        prepare_live_request(&snapshot, &config, &rates, authorization, limits)?;
+    let (serialized, reservation) = prepare_live_request(
+        &snapshot,
+        &config,
+        &rates,
+        authorization,
+        input_bound_policy,
+        limits,
+    )?;
     let cost_policy = crate::ask::LiveCostPolicy { rates, reservation };
     let sizes = live_size_report(&serialized, &snapshot, config.model());
 
@@ -421,17 +454,9 @@ fn input_failure_exit_code(failure: &AskFailure) -> ExitCode {
         | AskFailure::MissingProviderConfiguration { .. }
         | AskFailure::ProviderConfig(_)
         | AskFailure::Accounting(_)
-        | AskFailure::SerializedRequestTooLarge { .. } => ExitCode::from(4),
+        | AskFailure::SerializedRequestTooLarge { .. }
+        | AskFailure::InputTokenCeilingBelowComputedBound { .. } => ExitCode::from(4),
         AskFailure::RequestSerialization { .. } => ExitCode::FAILURE,
-    }
-}
-
-fn provider_exit_code(outcome: &crate::openai::AskProviderOutcome) -> ExitCode {
-    match outcome {
-        crate::openai::AskProviderOutcome::Answer { .. } => ExitCode::SUCCESS,
-        crate::openai::AskProviderOutcome::Timeout { .. } => ExitCode::from(5),
-        crate::openai::AskProviderOutcome::Cancelled => ExitCode::from(6),
-        _ => ExitCode::FAILURE,
     }
 }
 

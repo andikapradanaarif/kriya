@@ -1,7 +1,22 @@
 use kriya::accounting::{
-    assess_usage_cost, reserve_request_cost, AccountingError, CostAssessment, CostAuthorization,
-    CostStatus, RateCard, UsageObservation,
+    assess_usage_cost, reserve_request_cost as reserve_request_cost_inner, AccountingError,
+    CostAssessment, CostAuthorization, CostReservation, CostStatus, InputTokenBoundPolicy,
+    InputTokenUpperBound, RateCard, ResourceCompliance, ResourceViolation, UsageObservation,
 };
+
+fn reserve_request_cost(
+    authorization: CostAuthorization,
+    rates: &RateCard,
+) -> Result<CostReservation, AccountingError> {
+    reserve_request_cost_inner(
+        authorization,
+        InputTokenUpperBound {
+            policy: InputTokenBoundPolicy::SerializedRequestBytesV1,
+            tokens: authorization.approved_max_input_tokens,
+        },
+        rates,
+    )
+}
 
 fn rates() -> RateCard {
     RateCard {
@@ -205,4 +220,276 @@ fn cancellation_and_timeout_usage_remains_unresolved() {
 
     assert_eq!(assessment.status, CostStatus::UnresolvedRemoteUse);
     assert_eq!(assessment.amount_usd_micros, None);
+}
+
+#[test]
+fn input_and_output_token_ceilings_are_enforced_independently() {
+    let authorization = CostAuthorization {
+        approved_max_input_tokens: 1_000,
+        max_output_tokens: 100,
+        max_cost_usd_micros: 10_000,
+    };
+    let cheap_rates = RateCard {
+        input_usd_micros_per_million_tokens: 1,
+        cached_input_usd_micros_per_million_tokens: None,
+        output_usd_micros_per_million_tokens: 1,
+    };
+    let reservation = reserve_request_cost(authorization, &cheap_rates).unwrap();
+
+    let input_excess = UsageObservation {
+        prompt_tokens: Some(1_001),
+        completion_tokens: Some(5),
+        total_tokens: Some(1_006),
+        ..UsageObservation::default()
+    };
+    let input_assessment = assess_usage_cost(Some(&input_excess), Some(&cheap_rates), &reservation);
+    assert_eq!(
+        input_assessment.resource_compliance,
+        ResourceCompliance::Violation
+    );
+    assert!(input_assessment.violations.iter().any(|violation| matches!(
+        violation,
+        ResourceViolation::InputTokenCeilingExceeded {
+            observed_tokens: 1_001,
+            ceiling_tokens: 1_000
+        }
+    )));
+    assert!(input_assessment.violations.iter().any(|violation| matches!(
+        violation,
+        ResourceViolation::InputTokenUpperBoundExceeded {
+            observed_tokens: 1_001,
+            upper_bound_tokens: 1_000
+        }
+    )));
+
+    let output_excess = UsageObservation {
+        prompt_tokens: Some(900),
+        completion_tokens: Some(101),
+        total_tokens: Some(1_001),
+        ..UsageObservation::default()
+    };
+    let output_assessment =
+        assess_usage_cost(Some(&output_excess), Some(&cheap_rates), &reservation);
+    assert_eq!(
+        output_assessment.resource_compliance,
+        ResourceCompliance::Violation
+    );
+    assert!(output_assessment
+        .violations
+        .iter()
+        .any(|violation| matches!(
+            violation,
+            ResourceViolation::OutputTokenCeilingExceeded {
+                observed_tokens: 101,
+                ceiling_tokens: 100
+            }
+        )));
+}
+
+#[test]
+fn cached_input_rounding_cannot_create_false_cost_control_violation() {
+    let authorization = CostAuthorization {
+        approved_max_input_tokens: 1_000,
+        max_output_tokens: 100,
+        max_cost_usd_micros: 600,
+    };
+    let rounding_rates = RateCard {
+        input_usd_micros_per_million_tokens: 500_000,
+        cached_input_usd_micros_per_million_tokens: None,
+        output_usd_micros_per_million_tokens: 1_000_000,
+    };
+    let reservation = reserve_request_cost(authorization, &rounding_rates).unwrap();
+    assert_eq!(reservation.total_cost_usd_micros, 600);
+
+    let usage = UsageObservation {
+        prompt_tokens: Some(1_000),
+        cached_input_tokens: Some(1),
+        completion_tokens: Some(100),
+        total_tokens: Some(1_100),
+        ..UsageObservation::default()
+    };
+    let assessment = assess_usage_cost(Some(&usage), Some(&rounding_rates), &reservation);
+
+    assert_eq!(assessment.status, CostStatus::EstimatedUpperBound);
+    assert!(
+        assessment.amount_usd_micros.unwrap() <= reservation.total_cost_usd_micros,
+        "internally consistent usage within authorized limits must not exceed the reservation solely through subclass rounding"
+    );
+}
+
+#[test]
+fn token_violations_are_preserved_when_usage_is_inconsistent() {
+    let authorization = CostAuthorization {
+        approved_max_input_tokens: 1_000,
+        max_output_tokens: 100,
+        max_cost_usd_micros: 10_000,
+    };
+    let reservation = reserve_request_cost(authorization, &rates()).unwrap();
+    let usage = UsageObservation {
+        prompt_tokens: Some(1_001),
+        cached_input_tokens: Some(2_000),
+        completion_tokens: Some(101),
+        reasoning_tokens: Some(102),
+        total_tokens: Some(1_102),
+        ..UsageObservation::default()
+    };
+
+    let assessment = assess_usage_cost(Some(&usage), Some(&rates()), &reservation);
+
+    assert_eq!(assessment.status, CostStatus::UnknownInconsistentUsage);
+    assert_eq!(assessment.amount_usd_micros, None);
+    assert_eq!(
+        assessment.resource_compliance,
+        ResourceCompliance::Violation
+    );
+    assert!(assessment.violations.iter().any(|violation| matches!(
+        violation,
+        ResourceViolation::InputTokenCeilingExceeded { .. }
+    )));
+    assert!(assessment.violations.iter().any(|violation| matches!(
+        violation,
+        ResourceViolation::OutputTokenCeilingExceeded { .. }
+    )));
+}
+
+#[test]
+fn combined_input_rounding_invariant_holds_for_enumerated_cached_splits() {
+    let input_rate = 500_000;
+    let output_rate = 1_000_000;
+    for cached_price in [None, Some(500_000), Some(250_000), Some(1)] {
+        for cached in [0, 1, 2, 499, 500, 999, 1_000] {
+            let authorization = CostAuthorization {
+                approved_max_input_tokens: 1_000,
+                max_output_tokens: 100,
+                max_cost_usd_micros: 1_000,
+            };
+            let rates = RateCard {
+                input_usd_micros_per_million_tokens: input_rate,
+                cached_input_usd_micros_per_million_tokens: cached_price,
+                output_usd_micros_per_million_tokens: output_rate,
+            };
+            let reservation = reserve_request_cost(authorization, &rates).unwrap();
+            let usage = UsageObservation {
+                prompt_tokens: Some(1_000),
+                cached_input_tokens: Some(cached),
+                completion_tokens: Some(100),
+                total_tokens: Some(1_100),
+                ..UsageObservation::default()
+            };
+
+            let assessment = assess_usage_cost(Some(&usage), Some(&rates), &reservation);
+
+            assert_eq!(
+                assessment.status,
+                CostStatus::EstimatedUpperBound,
+                "cached split {cached} with cached price {cached_price:?} must remain assessable"
+            );
+            assert!(
+                assessment.amount_usd_micros.unwrap() <= reservation.total_cost_usd_micros,
+                "cached split {cached} with cached price {cached_price:?} exceeded reservation through rounding"
+            );
+            assert_eq!(
+                assessment.resource_compliance,
+                ResourceCompliance::Compliant
+            );
+        }
+    }
+}
+
+#[test]
+fn assessed_input_cost_matches_hand_computed_fractional_boundaries() {
+    let authorization = CostAuthorization {
+        approved_max_input_tokens: 1_000,
+        max_output_tokens: 100,
+        max_cost_usd_micros: 600,
+    };
+    let rates = RateCard {
+        input_usd_micros_per_million_tokens: 500_000,
+        cached_input_usd_micros_per_million_tokens: Some(250_000),
+        output_usd_micros_per_million_tokens: 1_000_000,
+    };
+    let reservation = reserve_request_cost(authorization, &rates).unwrap();
+    let usage = UsageObservation {
+        prompt_tokens: Some(1_000),
+        cached_input_tokens: Some(1),
+        completion_tokens: Some(100),
+        total_tokens: Some(1_100),
+        ..UsageObservation::default()
+    };
+
+    let assessment = assess_usage_cost(Some(&usage), Some(&rates), &reservation);
+
+    // 999 uncached at 0.5 micro-USD plus 1 cached at 0.25 micro-USD is
+    // 499.75 micro-USD, rounded once to 500; output is exactly 100.
+    assert_eq!(assessment.amount_usd_micros, Some(600));
+    assert_eq!(assessment.status, CostStatus::EstimatedUpperBound);
+}
+
+#[test]
+fn post_response_cost_arithmetic_overflow_is_explicitly_unknown() {
+    let reservation = CostReservation {
+        input_token_ceiling: 1,
+        owner_input_token_ceiling: 1,
+        input_token_upper_bound: 1,
+        input_token_bound_policy: InputTokenBoundPolicy::SerializedRequestBytesV1,
+        output_token_ceiling: 1,
+        input_cost_usd_micros: 0,
+        output_cost_usd_micros: 0,
+        total_cost_usd_micros: 0,
+    };
+    let rates = RateCard {
+        input_usd_micros_per_million_tokens: u64::MAX,
+        cached_input_usd_micros_per_million_tokens: None,
+        output_usd_micros_per_million_tokens: u64::MAX,
+    };
+    let usage = UsageObservation {
+        prompt_tokens: Some(u64::MAX),
+        completion_tokens: Some(u64::MAX),
+        total_tokens: None,
+        ..UsageObservation::default()
+    };
+
+    let assessment = assess_usage_cost(Some(&usage), Some(&rates), &reservation);
+
+    assert_eq!(assessment.status, CostStatus::UnknownArithmeticOverflow);
+    assert_eq!(assessment.amount_usd_micros, None);
+    assert!(assessment.violations.iter().any(|violation| matches!(
+        violation,
+        ResourceViolation::InputTokenCeilingExceeded { .. }
+    )));
+    assert!(assessment.violations.iter().any(|violation| matches!(
+        violation,
+        ResourceViolation::OutputTokenCeilingExceeded { .. }
+    )));
+}
+
+#[test]
+fn token_violations_are_preserved_when_paired_usage_is_missing() {
+    let authorization = CostAuthorization {
+        approved_max_input_tokens: 1_000,
+        max_output_tokens: 100,
+        max_cost_usd_micros: 10_000,
+    };
+    let reservation = reserve_request_cost(authorization, &rates()).unwrap();
+    let usage = UsageObservation {
+        prompt_tokens: Some(1_001),
+        completion_tokens: None,
+        ..UsageObservation::default()
+    };
+
+    let assessment = assess_usage_cost(Some(&usage), Some(&rates()), &reservation);
+
+    assert_eq!(assessment.status, CostStatus::UnknownIncompleteUsage);
+    assert_eq!(assessment.amount_usd_micros, None);
+    assert_eq!(
+        assessment.resource_compliance,
+        ResourceCompliance::Violation
+    );
+    assert!(assessment.violations.iter().any(|violation| matches!(
+        violation,
+        ResourceViolation::InputTokenCeilingExceeded {
+            observed_tokens: 1_001,
+            ceiling_tokens: 1_000
+        }
+    )));
 }

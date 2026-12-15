@@ -191,7 +191,7 @@ async fn successful_loopback_request_matches_the_documented_wire_shape() {
     ));
     assert_eq!(exchange.outcome.answer(), Some("Grounded answer."));
     assert_eq!(count.load(Ordering::SeqCst), 1);
-    assert_eq!(exchange.metadata.network_requests, 1);
+    assert_eq!(exchange.metadata.dispatch_attempts, 1);
     assert_eq!(captured.method, "POST");
     assert_eq!(captured.path, "/v1/chat/completions");
     assert_eq!(
@@ -242,14 +242,14 @@ async fn malformed_json_and_unexpected_schema_are_distinguished() {
         AskProviderOutcome::MalformedResponse { .. }
     ));
 
-    let schema = r#"{"choices":{"not":"an array"}}"#.to_string();
+    let schema = r#"{"model":"loopback-model","choices":{"not":"an array"}}"#.to_string();
     let (unexpected, _, _, _) = invoke_with_body(schema, "200 OK", 16 * 1024).await;
     assert!(matches!(
         unexpected.outcome,
         AskProviderOutcome::MalformedResponse { .. }
     ));
 
-    let multiple = r#"{"choices":[{"message":{"role":"assistant","content":"a"},"finish_reason":"stop"},{"message":{"role":"assistant","content":"b"},"finish_reason":"stop"}]}"#.to_string();
+    let multiple = r#"{"model":"loopback-model","choices":[{"message":{"role":"assistant","content":"a"},"finish_reason":"stop"},{"message":{"role":"assistant","content":"b"},"finish_reason":"stop"}]}"#.to_string();
     let (unsupported, _, _, _) = invoke_with_body(multiple, "200 OK", 16 * 1024).await;
     assert!(matches!(
         unsupported.outcome,
@@ -260,26 +260,26 @@ async fn malformed_json_and_unexpected_schema_are_distinguished() {
 #[tokio::test]
 async fn empty_refusal_truncation_and_tool_call_responses_are_explicit() {
     let empty =
-        r#"{"choices":[{"message":{"role":"assistant","content":""},"finish_reason":"stop"}]}"#
+        r#"{"model":"loopback-model","choices":[{"message":{"role":"assistant","content":""},"finish_reason":"stop"}]}"#
             .to_string();
     let (exchange, _, _, _) = invoke_with_body(empty, "200 OK", 16 * 1024).await;
     assert!(matches!(exchange.outcome, AskProviderOutcome::EmptyAnswer));
 
-    let refusal = r#"{"choices":[{"message":{"role":"assistant","content":null,"refusal":"I cannot answer that."},"finish_reason":"stop"}]}"#.to_string();
+    let refusal = r#"{"model":"loopback-model","choices":[{"message":{"role":"assistant","content":null,"refusal":"I cannot answer that."},"finish_reason":"stop"}]}"#.to_string();
     let (exchange, _, _, _) = invoke_with_body(refusal, "200 OK", 16 * 1024).await;
     assert!(matches!(
         exchange.outcome,
         AskProviderOutcome::Refusal { .. }
     ));
 
-    let truncated = r#"{"choices":[{"message":{"role":"assistant","content":"partial"},"finish_reason":"length"}]}"#.to_string();
+    let truncated = r#"{"model":"loopback-model","choices":[{"message":{"role":"assistant","content":"partial"},"finish_reason":"length"}]}"#.to_string();
     let (exchange, _, _, _) = invoke_with_body(truncated, "200 OK", 16 * 1024).await;
     assert!(matches!(
         exchange.outcome,
         AskProviderOutcome::Truncated { .. }
     ));
 
-    let tool = r#"{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call"}]},"finish_reason":"tool_calls"}]}"#.to_string();
+    let tool = r#"{"model":"loopback-model","choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call"}]},"finish_reason":"tool_calls"}]}"#.to_string();
     let (exchange, _, _, _) = invoke_with_body(tool, "200 OK", 16 * 1024).await;
     assert!(matches!(
         exchange.outcome,
@@ -321,7 +321,7 @@ async fn redirects_are_rejected_without_a_second_request() {
         AskProviderOutcome::RedirectRejected { status: 302 }
     ));
     assert_eq!(count.load(Ordering::SeqCst), 1);
-    assert_eq!(exchange.metadata.network_requests, 1);
+    assert_eq!(exchange.metadata.dispatch_attempts, 1);
 }
 
 #[tokio::test]
@@ -382,7 +382,7 @@ async fn timeout_while_awaiting_response_is_terminal_and_single_request() {
     ));
     assert!(received_rx.await.is_ok());
     assert_eq!(count.load(Ordering::SeqCst), 1);
-    assert_eq!(exchange.metadata.network_requests, 1);
+    assert_eq!(exchange.metadata.dispatch_attempts, 1);
     server.await.unwrap();
 }
 
@@ -420,7 +420,7 @@ async fn cancellation_drops_the_inflight_request_and_starts_no_followup() {
 
     assert!(matches!(exchange.outcome, AskProviderOutcome::Cancelled));
     assert_eq!(count.load(Ordering::SeqCst), 1);
-    assert_eq!(exchange.metadata.network_requests, 1);
+    assert_eq!(exchange.metadata.dispatch_attempts, 1);
     server.await.unwrap();
 }
 
@@ -465,4 +465,50 @@ fn provider_route_validation_rejects_credential_or_plain_remote_http_urls() {
         .unwrap_err(),
         ProviderConfigError::UrlContainsCredentialsQueryOrFragment
     ));
+}
+
+#[tokio::test]
+async fn legacy_function_call_is_rejected_even_with_textual_content() {
+    let legacy = r#"{"model":"loopback-model","choices":[{"message":{"role":"assistant","content":"text beside action","function_call":{"name":"read_file","arguments":"{}"}},"finish_reason":"stop"}]}"#.to_string();
+    let (exchange, _, _, _) = invoke_with_body(legacy, "200 OK", 16 * 1024).await;
+
+    assert!(matches!(
+        exchange.outcome,
+        AskProviderOutcome::UnexpectedToolCall
+    ));
+
+    let null_legacy = r#"{"model":"loopback-model","choices":[{"message":{"role":"assistant","content":"ordinary text","function_call":null},"finish_reason":"stop"}]}"#.to_string();
+    let (exchange, _, _, _) = invoke_with_body(null_legacy, "200 OK", 16 * 1024).await;
+    assert!(exchange.outcome.is_answer());
+
+    let mixed_tools = r#"{"model":"loopback-model","choices":[{"message":{"role":"assistant","content":"text beside tools","tool_calls":[{"id":"call"}]},"finish_reason":"stop"}]}"#.to_string();
+    let (exchange, _, _, _) = invoke_with_body(mixed_tools, "200 OK", 16 * 1024).await;
+    assert!(matches!(
+        exchange.outcome,
+        AskProviderOutcome::UnexpectedToolCall
+    ));
+}
+
+#[tokio::test]
+async fn missing_or_unexpected_returned_model_is_not_accepted_as_requested_model() {
+    let mismatched = success_body("identity mismatch").replace(
+        r#""model":"loopback-model""#,
+        r#""model":"completely-different-model""#,
+    );
+    let (exchange, _, _, _) = invoke_with_body(mismatched, "200 OK", 16 * 1024).await;
+    assert!(
+        !exchange.outcome.is_answer(),
+        "an unexpected returned model must not produce an ordinary accepted answer"
+    );
+
+    let missing = success_body("identity missing").replace(r#""model":"loopback-model","#, "");
+    let (exchange, _, _, _) = invoke_with_body(missing, "200 OK", 16 * 1024).await;
+    assert!(
+        !exchange.outcome.is_answer(),
+        "a missing returned model must not produce an ordinary accepted answer"
+    );
+
+    let exact = success_body("identity exact");
+    let (exchange, _, _, _) = invoke_with_body(exact, "200 OK", 16 * 1024).await;
+    assert!(exchange.outcome.is_answer());
 }
