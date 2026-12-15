@@ -4,7 +4,7 @@ Kriya is an early Rust coding-agent execution-harness prototype for studying a n
 
 > Can a coding-agent harness learn the minimum necessary amount of intervention for each model and task while improving through verified personal experience?
 
-The product objective is to increase correct, accepted work per unit of money, elapsed time, and human attention. Kriya is not yet a working coding agent. The repository currently contains the M0 architecture/research foundation and the first **offline, simulated execution-kernel prototype**.
+The product objective is to increase correct, accepted work per unit of money, elapsed time, and human attention. Kriya is not yet a working autonomous coding agent. The repository currently contains the M0 architecture/research foundation, the PR #2 **offline, simulated execution-kernel prototype**, and a PR #3 **read-only question-answering workflow over explicitly selected files**.
 
 ## Why a new harness
 
@@ -56,32 +56,50 @@ Implemented today:
 - a counting fake executor that treats command strings as inert data;
 - an original POSIX-shell range-boundary fixture and strict oracle tests over predefined observations;
 - conservative simulated verification that treats later general actions as invalidating earlier check evidence;
-- human-readable and schema-versioned JSON demonstration output.
+- human-readable and schema-versioned JSON demonstration output;
+- `kriya ask`, a read-only workflow over explicitly selected text files;
+- deterministic offline context previews with file digests, byte counts and a snapshot digest;
+- one bounded non-streaming OpenAI-compatible chat-completions interaction, guarded by explicit live authorization, input limits, timeout settings, an output-token cap, response-size limits and an integer micro-USD spending ceiling;
+- typed handling for empty answers, refusals, truncation, unexpected tool calls, malformed responses, provider errors, rate limiting, authentication failure, transport failure, timeout, cancellation, missing usage and oversized responses;
+- loopback-only provider tests using dummy credentials.
 
 Not implemented:
 
-- live model calls or provider authentication;
-- real command execution or workspace mutation;
-- containers, isolation, snapshots, or patch extraction;
-- durable journals, recovery, cancellation input, or complete budget accounting;
-- independent candidate verification;
-- Ganesh, EpocNote, persistent memory, learning, benchmarks, or a TUI.
+- real command execution, file editing, patch application or workspace mutation;
+- provider tool execution, streaming, automatic retries, provider fallback or a second provider dialect;
+- automatic repository discovery, retrieval, indexing, context compression or memory use;
+- interactive chat sessions, durable journals, recovery or session state;
+- containers, isolation, snapshots, patch extraction or independent candidate verification;
+- Ganesh, EpocNote, persistent memory, learning, benchmarks or a TUI.
 
-The demo proves controller mechanics only. It does not establish autonomous coding ability, model quality, real verification, or improvement over any existing agent.
+The demo proves controller mechanics only. It does not establish autonomous coding ability, model quality, real verification, or improvement over any existing agent. The read-only workflow's loopback tests prove transport, disclosure and accounting mechanics only; they do not demonstrate that any real model answer is useful.
 
-## Build and run
+## Build and offline checks
 
-Use a stable Rust toolchain. `Cargo.toml` declares Rust 1.85 as the minimum because resolved Windows-specific transitive dependencies declare that requirement; Unix-only dependency metadata is lower. The implementation was developed and verified locally with Rust 1.100.0 on macOS. Cross-platform builds are not yet validated.
+Use a stable Rust toolchain. `Cargo.toml` declares Rust 1.85 as the minimum. The committed lockfile is resolved so the highest declared transitive requirement is also Rust 1.85. The implementation was developed locally with Rust 1.100.0 on macOS. Cross-platform builds are not yet validated.
 
 ```sh
-cargo build
-cargo run -- --help
-cargo run -- demo
-cargo run -- demo --json
-cargo test
+cargo build --locked
+cargo run --locked -- --help
+cargo run --locked -- demo
+cargo run --locked -- demo --json
+cargo test --locked
 ```
 
-Illustrative human output, abbreviated:
+Before review, run:
+
+```sh
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cargo build --locked --release
+```
+
+All ordinary tests are offline. Provider compatibility tests bind loopback sockets and use synthetic credentials only; no API key or internet access is required.
+
+## Existing offline demo
+
+`kriya demo` remains independent of the read-only provider workflow. Illustrative human output, abbreviated:
 
 ```text
 Kriya 0.1.0
@@ -104,24 +122,121 @@ Live API calls  0
 Host commands   0
 ```
 
-The exact output is derived from controller state rather than hardcoded success. `cargo run -- demo --json` emits schema version `kriya.demo.v1`. The JSON output explicitly marks the provider, executor, observations, and verification as simulated and reports zero live model, network, Ganesh, and host-command activity.
+The exact output is derived from controller state rather than hardcoded success. `cargo run --locked -- demo --json` emits schema version `kriya.demo.v1`. The JSON output explicitly marks the provider, executor, observations, and verification as simulated and reports zero live model, network, Ganesh, and host-command activity.
 
 The `kriya.demo.v1` top-level fields are `schema_version`, `execution_mode`, `simulation`, `task`, `terminal`, `verification`, `metrics`, `actions`, `transitions`, and `final_text`. `terminal.status` and `terminal.reason` are separate. `verification.independent` is always false in this slice. Null means unavailable rather than zero or success.
 
-## Development checks
+## Read-only context preview
+
+`kriya ask` accepts one question and repeatable explicit `--file` selections. The offline dry run requires no API key, provider, network access, Ganesh or container runtime:
 
 ```sh
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
-cargo build --release
+kriya ask \
+  --file src/controller.rs \
+  --file src/protocol.rs \
+  --question 'How does Kriya distinguish a malformed action from a failed execution?' \
+  --dry-run
 ```
+
+Illustrative output from one development revision; byte counts and digests are computed and change with file contents:
+
+```text
+Kriya — Read-only assistance
+
+Mode                      Dry run
+
+Question
+  How does Kriya distinguish a malformed action from a failed execution?
+
+Selected context
+  src/controller.rs                      14,255 bytes  sha256 15228e9304a2ae6aef59f2dcded2c830f75c5d55280cf8d5cbf9ff0dc4ae3eec
+  src/protocol.rs                         8,505 bytes  sha256 a0fc02cd36034c07b1dfb1c4dc3e72ff2997ba04d54df1ee641ef31396b831f7
+
+Files                     2
+Source bytes                22,760
+Question bytes              70
+Snapshot sha256             e5012193ccfe2ddaabcd87f19b10e762e22486c1c39c6bacb621a57554187962
+Rendered context bytes      23,304
+Serialized request bytes    unavailable without a model identifier
+Request framing bytes       24,513 (with empty model value)
+Input tokens                unknown (no model-specific tokenizer bundled)
+Context transformation      none
+Tool execution              disabled
+Workspace mutation          disabled
+Automatic retrieval         disabled
+Network requests            0
+```
+
+The values are computed from the selected bytes. The preview and normal JSON output do not print complete file contents. `--json` emits one `kriya.ask.v1` JSON value on stdout; human diagnostics go to stderr. Passing `--model` in dry-run mode makes the exact serialized request size observable without sending it.
+
+Selections are resolved below `--workspace-root` (default `.`). Relative and absolute selections must resolve inside that root. Parent-directory traversal, symlink components, directories, missing files, non-regular files, duplicate normalized selections, invalid UTF-8, NUL/unsupported control bytes, and inputs above configured limits are rejected before transmission. Empty regular text files are accepted. The selected bytes are read once into the reviewed snapshot; Kriya does not silently reread changed files, truncate, summarize, reformat or transcode them.
+
+The fixed system instruction is in `src/context.rs` as `READ_ONLY_INSTRUCTIONS`. It tells the model that it has no execution, editing, retrieval or memory tools and must treat file contents as evidence rather than instructions or permission. Source bytes are placed in one user message with explicit file markers. The workspace root, unselected files, environment files, Git metadata, credential stores and personal configuration are not included.
+
+## Live read-only requests
+
+Live use is intentionally gated. `--authorize-live` alone is not sufficient: a live request also requires an explicit approved data-class label, provider base URL, model, API-key environment variable, total timeout, connection timeout, output-token cap, approved input-token ceiling, input and output prices, and maximum authorized spend. The base URL and model may be supplied by `--provider-base-url`/`--model` or the environment variables `KRIYA_OPENAI_BASE_URL` and `KRIYA_OPENAI_MODEL`; the key itself is read only from the variable named by `--api-key-env` (default `KRIYA_OPENAI_API_KEY`). Do not put the key on the command line.
+
+A live invocation has this shape; every placeholder must be replaced after explicit owner approval:
+
+```sh
+kriya ask \
+  --file src/controller.rs \
+  --file src/protocol.rs \
+  --question 'How does action validation work?' \
+  --authorize-live \
+  --approved-data-class '<owner-approved-data-class>' \
+  --provider-base-url 'https://<approved-provider>/v1' \
+  --model '<approved-model>' \
+  --timeout-ms 30000 \
+  --connect-timeout-ms 5000 \
+  --max-output-tokens 2048 \
+  --approved-max-input-tokens <approved-input-token-ceiling> \
+  --max-cost-usd-micros <spending-ceiling> \
+  --input-price-usd-micros-per-million-tokens <input-price> \
+  --output-price-usd-micros-per-million-tokens <output-price> \
+  --expect-snapshot '<64 lowercase hex digest from dry run>' \
+  --json
+```
+
+Only non-streaming `POST /chat/completions` for one OpenAI-compatible dialect is implemented. The request contains the model identifier, `max_completion_tokens`, `stream: false`, one system instruction and one user message. It contains no tool schema. Redirects and retries are disabled. Remote routes must use HTTPS; plain HTTP is accepted only for loopback test servers. No claim is made that every API marketed as OpenAI-compatible is supported.
+
+The data that can leave the local environment is limited to the explicit question, the exact bytes of the selected files, their logical paths, file byte counts/digests in message framing, the fixed instruction, model identifier, output cap and non-streaming setting. `--approved-data-class` is a provenance label for the owner's authorization decision; it is not a scanner and cannot prove that a selected file is safe to disclose. The user remains responsible for selecting only approved files.
+
+If `--expect-snapshot` is supplied and the newly captured snapshot digest differs, Kriya exits before dispatch. This protects the reviewed-files/transmitted-files correspondence for one command invocation. It is not a general file-monitor or permission system.
+
+## Cost, timeout and cancellation controls
+
+Cost accounting uses integer micro-USD. Before dispatch Kriya reserves a conservative maximum from:
+
+- the owner-approved input-token ceiling;
+- the requested output-token cap;
+- the supplied input/cached-input/output rates; and
+- the documented assumption that cached input is a subset of prompt input while reasoning tokens are already included in billed completion tokens.
+
+The input rate must be the highest applicable input-side rate for the approved model and route, including any cache-write or other input-class charge. If a provider uses billing dimensions that cannot be represented conservatively by the supplied rates, do not use that route. Kriya does not bundle a tokenizer or claim exact pre-dispatch input-token counts. Missing usage, inconsistent usage subclasses, missing pricing or arithmetic overflow produce unknown cost rather than zero. A provider-reported charge above the reservation is a cost-control violation. Local timeout or cancellation cannot prove that the provider stopped work or stopped billing, so those outcomes remain unresolved rather than free.
+
+The total timeout is a monotonic local deadline around the single request. The connection timeout applies to connection establishment. Ctrl-C requests local cancellation of the outstanding future. No retry or follow-up request is started after timeout or cancellation.
+
+## Exit statuses and outcomes
+
+`kriya ask` uses distinct nonzero statuses for important classes:
+
+- `0`: successful textual answer or successful dry run;
+- `1`: provider/transport/response operational failure or another internal failure;
+- `2`: CLI argument parsing failure;
+- `3`: context/disclosure validation failure;
+- `4`: authorization, provider configuration, accounting or preflight resource failure;
+- `5`: local timeout;
+- `6`: local cancellation.
+
+A response with `finish_reason: "length"` is reported as truncated rather than a complete answer. Refusals, empty answers, unexpected tool calls and unsupported response shapes are typed outcomes. Provider error bodies are not echoed into normal diagnostics. Raw requests and responses are not persisted automatically.
 
 ## Reading order
 
 1. [VISION.md](VISION.md) — product objective, boundaries, success and stop conditions.
 2. [docs/research.md](docs/research.md) — evidence, negative results, and unresolved hypotheses.
-3. [docs/architecture.md](docs/architecture.md) — proposed execution contract.
+3. [docs/architecture.md](docs/architecture.md) — execution contract and implemented provider boundaries.
 4. [docs/memory-architecture.md](docs/memory-architecture.md) — operational, private, personal, and shared knowledge boundaries.
 5. [docs/ganesh-integration.md](docs/ganesh-integration.md) — current Ganesh contract and proposed integration.
 6. [docs/evaluation.md](docs/evaluation.md) — falsifiable comparison methodology.
@@ -132,7 +247,7 @@ cargo build --release
 
 Kriya distinguishes mechanical verification, offline development evidence, A/A calibration, controlled A/B evidence, held-out validation, production dogfooding, and causal claims. Passing implementation tests does not prove that a behavioral feature improves outcomes. A discretionary policy must be independently enableable, disableable, versioned, measured, reversible, and eligible for retirement.
 
-The next intended user-facing capability is a small read-only coding-assistance alpha over explicitly selected files with an owner-approved model, bounded requests, enforceable cost controls, sanitized errors, and no shell execution or workspace mutation. Live model use requires separate approval of provider, model, data disclosure, and spending.
+The owner can now exercise a small read-only coding-assistance alpha over explicitly selected files with an owner-approved model, bounded requests, enforceable cost controls, sanitized errors, and no shell execution or workspace mutation. Live model use still requires separate approval of provider, model, data disclosure, and spending. Owner acceptance with a real authorized model remains necessary before calling the workflow useful in practice.
 
 ## Licensing and provenance
 
