@@ -105,10 +105,23 @@ fn usage_cost_uses_uncached_input_upper_bound_and_does_not_double_count_reasonin
 
     let assessment = assess_usage_cost(Some(&usage), Some(&rates()), &reservation);
 
-    // 1,000 input at $0.30/M = 300 micro-USD. 100 completion at $1.20/M = 120.
+    // 100 uncached input at $0.30/M = 30 micro-USD.
+    // 900 cached input at $0.03/M = 27 micro-USD.
+    // 100 completion at $1.20/M = 120 micro-USD.
     // Cached and reasoning classes are observational subsets, not additions.
     assert_eq!(assessment.status, CostStatus::EstimatedUpperBound);
-    assert_eq!(assessment.amount_usd_micros, Some(420));
+    assert_eq!(assessment.amount_usd_micros, Some(177));
+
+    let rates_without_cached_price = RateCard {
+        cached_input_usd_micros_per_million_tokens: None,
+        ..rates()
+    };
+    let conservative = assess_usage_cost(
+        Some(&usage),
+        Some(&rates_without_cached_price),
+        &reservation,
+    );
+    assert_eq!(conservative.amount_usd_micros, Some(420));
 }
 
 #[test]

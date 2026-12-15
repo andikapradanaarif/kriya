@@ -6,9 +6,9 @@ pub const TOKENS_PER_MILLION: u128 = 1_000_000;
 
 /// A small explicit price policy for the one supported request dialect.
 /// Amounts are integer micro-USD per one million tokens. The input rate must
-/// be an upper bound for every input class on the approved route; a lower
-/// cached-input rate may be recorded separately for observability but is never
-/// subtracted twice.
+/// be an upper bound for every non-cached input class on the approved route;
+/// a lower cached-input rate may be recorded separately for observed cached
+/// tokens. Cached tokens are a subset of prompt tokens, never an addition.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct RateCard {
     pub input_usd_micros_per_million_tokens: u64,
@@ -233,15 +233,40 @@ pub fn assess_usage_cost(
         };
     };
 
-    let input = match ceil_token_cost(prompt, rates.input_upper_bound_rate()) {
+    let cached = usage.cached_input_tokens.unwrap_or(0);
+    let uncached = prompt.saturating_sub(cached);
+    let input_rate = rates.input_upper_bound_rate();
+    let cached_rate = rates
+        .cached_input_usd_micros_per_million_tokens
+        .unwrap_or(input_rate);
+    let uncached_input = match ceil_token_cost(uncached, input_rate) {
         Ok(cost) => cost,
         Err(_) => {
             return CostAssessment {
                 status: CostStatus::UnknownIncompleteUsage,
                 amount_usd_micros: None,
-                detail: "cost arithmetic overflowed while assessing input tokens".to_string(),
+                detail: "cost arithmetic overflowed while assessing uncached input tokens"
+                    .to_string(),
             }
         }
+    };
+    let cached_input = match ceil_token_cost(cached, cached_rate) {
+        Ok(cost) => cost,
+        Err(_) => {
+            return CostAssessment {
+                status: CostStatus::UnknownIncompleteUsage,
+                amount_usd_micros: None,
+                detail: "cost arithmetic overflowed while assessing cached input tokens"
+                    .to_string(),
+            }
+        }
+    };
+    let Some(input) = uncached_input.checked_add(cached_input) else {
+        return CostAssessment {
+            status: CostStatus::UnknownIncompleteUsage,
+            amount_usd_micros: None,
+            detail: "cost arithmetic overflowed while combining input token classes".to_string(),
+        };
     };
     let output = match ceil_token_cost(completion, rates.output_usd_micros_per_million_tokens) {
         Ok(cost) => cost,
