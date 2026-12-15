@@ -1,6 +1,6 @@
 # Kriya vision
 
-**M0 proposal · 2026-12-15 · working name**
+**Working vision · 2026-12-15 · working name**
 
 Kriya is an independent Rust coding-agent execution harness for one technical user who needs long-running software work completed correctly without paying for unnecessary tokens, waiting unnecessary time, or answering unnecessary interruptions.
 
@@ -9,6 +9,8 @@ The central research question is:
 > Can a coding-agent harness learn the minimum necessary amount of intervention for each model and task while improving through verified personal experience?
 
 The product objective is to maximize correct, accepted work completed per unit of monetary cost, elapsed time, and human attention. A faster wrong patch is a loss. A cheaper patch that creates hidden rework is also a loss.
+
+The working principle is: research guides engineering decisions, experiments validate behavioral improvements, and real user workflows determine whether those improvements are valuable.
 
 ## Product direction
 
@@ -60,4 +62,4 @@ Continue only while the prototype can produce trustworthy comparisons at a susta
 3. [Evaluation plan](docs/evaluation.md) and [implementation roadmap](docs/roadmap.md)
 4. Proposed decisions on [independence](docs/decisions/0001-independent-repository.md), [execution](docs/decisions/0002-minimal-execution-kernel.md), and [memory](docs/decisions/0003-ganesh-service-boundary.md)
 
-This repository contains a GPLv3 license text. Distribution terms and public naming remain owner decisions. No executable or benchmark result is claimed here.
+This repository contains a GPLv3 license text. Distribution terms and public naming remain owner decisions. No live coding agent, real isolated execution, or benchmark result is claimed here.

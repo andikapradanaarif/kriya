@@ -4,7 +4,7 @@
 
 Kriya is an independent Rust coding-agent execution-harness experiment. Its central question is whether a harness can learn the minimum necessary intervention for each model and task while improving through verified personal experience.
 
-The repository is currently documentation-only at M0. There is no Cargo project, production runtime, working agent, model integration, Ganesh client, EpocNote integration, benchmark result, or release. Do not describe proposals as implemented behavior.
+The repository contains the M0 design foundation plus a PR #2 offline Rust prototype. The only implemented executable behavior is the deterministic `kriya demo` controller simulation. There is no working coding agent, live model integration, real executor, durable journal, Ganesh client, EpocNote integration, benchmark result, or release. Do not describe proposals as implemented behavior.
 
 Before acting, inspect the actual Git status, recent commits, open pull requests, and the documents relevant to your task. Preserve existing user work. Determine the active milestone from `docs/roadmap.md` and the newest accepted or proposed records in `docs/decisions/`; do not rely on memory of an earlier session.
 
@@ -34,9 +34,9 @@ Do not create duplicate authoritative knowledge stores. Do not automatically pro
 - Version, measure and independently enable or retire discretionary interventions. Keep mandatory enforcement active even in the zero-intervention baseline.
 - Record significant choices in the relevant document or, for architectural boundaries, an ADR. Follow the [decision guidance](docs/research.md#using-evidence-in-decisions); routine implementation details need neither an ADR nor academic citations.
 
-## Rust requirements when code exists
+## Rust requirements
 
-These commands apply only after a Cargo project exists:
+Run these commands before submitting implementation changes:
 
 ```sh
 cargo fmt --check
@@ -45,7 +45,11 @@ cargo test
 cargo build --release
 ```
 
-Use the narrowest useful test invocation while iterating, then run the full appropriate suite before review. Add tests for failure and recovery behavior, not only the successful path. Do not claim these checks passed when no Cargo project exists.
+Use the narrowest useful test invocation while iterating, then run the full appropriate suite before review. Add tests for failure and recovery behavior, not only the successful path. Keep CLI presentation separate from controller behavior. Provider-proposed command strings are inert data in the fake executor; never introduce a host-shell fallback.
+
+## Product-usefulness principle
+
+Research guides engineering decisions, experiments validate behavioral improvements, and real user workflows determine whether those improvements are valuable. Every increment should state what capability exists, how the owner can exercise it, what evidence demonstrates it, what remains simulated, and how it leads to the next useful workflow. Do not build several milestones of infrastructure without testing a meaningful workflow.
 
 ## Research and evaluation integrity
 
@@ -72,7 +76,7 @@ Use semantic commits. Stage intended files explicitly and review the diff before
 
 ## Explicit non-goals for the current stage
 
-- No production Rust implementation in M0.
+- No live model calls, provider authentication, network access, real command execution, host workspace mutation, containers, durable journal, SQLite, or session recovery in the current prototype.
 - No Cargo workspace, plugin framework, scripting language, distributed event system, TUI, daemon, or multi-agent orchestrator.
 - No automatic Ganesh installation or service management.
 - No automatic cross-project memory publication.

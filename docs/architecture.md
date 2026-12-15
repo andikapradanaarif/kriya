@@ -1,6 +1,6 @@
 # Proposed execution contract
 
-M0 design for review. Kriya has no runtime yet. The first useful result is an independently checkable patch from a disposable workspace. The developer can inspect it without granting a model access to a personal checkout.
+M0 design for review, with the PR #2 offline slice now implemented. Kriya currently has a synchronous scripted controller and counting fake executor; it has no live provider, durable journal, real executor, isolated workspace, or independent candidate execution. The first useful result remains an independently checkable patch from a disposable workspace. The developer can inspect it without granting a model access to a personal checkout.
 
 ## Smallest executable design
 
@@ -51,7 +51,7 @@ Propose one non-streaming OpenAI-compatible chat tool-call dialect to match the 
 | Any live state | Cancellation, resource ceiling, invalid protocol, uncertain side effect, lost isolation or failed durable write | Stop admission, cancel in-flight work, reconcile known effects, finalize once if storage permits |
 | Waiting for approval | Headless prototype | Return blocked with requested decision, exact scope and current diff. No polling or synthetic consent |
 
-Terminal categories are completed, blocked, incomplete, cancelled, exhausted and infrastructure error. Map a refusal, truncated reply or invalid model action to incomplete with a distinct reason and no action dispatch. A missing required approval or unavailable isolation blocks admission. A hard limit ends the run as exhausted. A provider transport failure, malformed executor result or lost isolation is an infrastructure error. A nonzero exit or command timeout with confirmed cleanup may be returned as an observation; uncertain cleanup forbids continuation.
+Terminal categories are completed, blocked, incomplete, cancelled, exhausted and infrastructure error. PR #2 implements completed, incomplete, exhausted and infrastructure-error paths. Blocked and cancelled are represented in the type vocabulary but deliberately have no runtime transition yet because the synchronous offline slice has neither an approval channel nor an external cancellation source. Map a refusal, truncated reply or invalid model action to incomplete with a distinct reason and no action dispatch. A missing required approval or unavailable isolation blocks admission. A hard limit ends the run as exhausted. A provider transport failure, malformed executor result or lost isolation is an infrastructure error. A nonzero exit or command timeout with confirmed cleanup may be returned as an observation; uncertain cleanup forbids continuation.
 
 Serialize stop and dispatch decisions. Recheck cancellation, limits and authority immediately before each dispatch, including checks. Once cancellation is observed before terminal commit, stop admission, request cleanup and finalize as cancelled, even during Checking. Record unresolved attempts and cleanup failures separately from the stop reason. A matching late result may supply missing evidence or reconcile a reservation once; it cannot authorize work, replace a settled outcome, change a terminal verdict or produce a second terminal event. Reject duplicate or mismatched responses.
 
