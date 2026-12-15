@@ -59,8 +59,8 @@ Implemented today:
 - human-readable and schema-versioned JSON demonstration output;
 - `kriya ask`, a read-only workflow over explicitly selected text files;
 - deterministic offline context previews with file digests, byte counts and a snapshot digest;
-- one bounded non-streaming OpenAI-compatible chat-completions interaction, guarded by explicit live authorization, input limits, timeout settings, an output-token cap, response-size limits and an integer micro-USD spending ceiling;
-- typed handling for empty answers, refusals, truncation, unexpected tool calls, malformed responses, provider errors, rate limiting, authentication failure, transport failure, timeout, cancellation, missing usage and oversized responses;
+- one bounded non-streaming OpenAI-compatible chat-completions interaction, guarded by explicit live authorization, a computed pre-dispatch input-token upper-bound policy, timeout settings, an output-token cap, response-size limits and an integer micro-USD spending ceiling;
+- typed handling for empty answers, refusals, truncation, unexpected tool or function calls, model-identity mismatches, malformed responses, provider errors, rate limiting, authentication failure, transport failure, timeout, cancellation, missing usage and oversized responses;
 - loopback-only provider tests using dummy credentials.
 
 Not implemented:
@@ -72,7 +72,7 @@ Not implemented:
 - containers, isolation, snapshots, patch extraction or independent candidate verification;
 - Ganesh, EpocNote, persistent memory, learning, benchmarks or a TUI.
 
-The demo proves controller mechanics only. It does not establish autonomous coding ability, model quality, real verification, or improvement over any existing agent. The read-only workflow's loopback tests prove transport, disclosure and accounting mechanics only; they do not demonstrate that any real model answer is useful.
+The demo proves controller mechanics only. It does not establish autonomous coding ability, model quality, real verification, or improvement over any existing agent. The read-only workflow's loopback tests use a synthetic local server and prove transport, disclosure and accounting mechanics only; they do not demonstrate real provider compatibility or that any real model answer is useful. Local dry runs, synthetic loopback operation, authorized external model use and product acceptance remain distinct evidence levels.
 
 ## Build and offline checks
 
@@ -164,10 +164,10 @@ Context transformation      none
 Tool execution              disabled
 Workspace mutation          disabled
 Automatic retrieval         disabled
-Network requests            0
+Dispatch attempts             0
 ```
 
-The values are computed from the selected bytes. The preview and normal JSON output do not print complete file contents. `--json` emits one `kriya.ask.v1` JSON value on stdout; human diagnostics go to stderr. Passing `--model` in dry-run mode makes the exact serialized request size observable without sending it.
+The values are computed from the selected bytes. The preview and normal JSON output do not print complete file contents. `--json` emits one `kriya.ask.v1` JSON value on stdout; human diagnostics go to stderr. Passing `--model` in dry-run mode makes the exact serialized request size observable without sending it. Repeated selections are ordered deterministically by normalized lexical path, not by command-line argument order; the same selected set therefore has the same context and snapshot ordering regardless of how the arguments were permuted.
 
 Selections are resolved below `--workspace-root` (default `.`). Relative and absolute selections must resolve inside that root. Parent-directory traversal, symlink components, directories, missing files, non-regular files, duplicate normalized selections, invalid UTF-8, NUL/unsupported control bytes, and inputs above configured limits are rejected before transmission. Empty regular text files are accepted. The selected bytes are read once into the reviewed snapshot; Kriya does not silently reread changed files, truncate, summarize, reformat or transcode them.
 
@@ -175,7 +175,7 @@ The fixed system instruction is in `src/context.rs` as `READ_ONLY_INSTRUCTIONS`.
 
 ## Live read-only requests
 
-Live use is intentionally gated. `--authorize-live` alone is not sufficient: a live request also requires an explicit approved data-class label, provider base URL, model, API-key environment variable, total timeout, connection timeout, output-token cap, approved input-token ceiling, input and output prices, and maximum authorized spend. The base URL and model may be supplied by `--provider-base-url`/`--model` or the environment variables `KRIYA_OPENAI_BASE_URL` and `KRIYA_OPENAI_MODEL`; the key itself is read only from the variable named by `--api-key-env` (default `KRIYA_OPENAI_API_KEY`). Do not put the key on the command line.
+Live use is intentionally gated. `--authorize-live` alone is not sufficient: a live request also requires an explicit approved data-class label, provider base URL, model, API-key environment variable, total timeout, connection timeout, output-token cap, approved input-token ceiling, input-token upper-bound policy, input and output prices, and maximum authorized spend. The base URL and model may be supplied by `--provider-base-url`/`--model` or the environment variables `KRIYA_OPENAI_BASE_URL` and `KRIYA_OPENAI_MODEL`; the key itself is read only from the variable named by `--api-key-env` (default `KRIYA_OPENAI_API_KEY`). Do not put the key on the command line.
 
 A live invocation has this shape; every placeholder must be replaced after explicit owner approval:
 
@@ -192,6 +192,7 @@ kriya ask \
   --connect-timeout-ms 5000 \
   --max-output-tokens 2048 \
   --approved-max-input-tokens <approved-input-token-ceiling> \
+  --input-token-bound-policy serialized-request-bytes-v1 \
   --max-cost-usd-micros <spending-ceiling> \
   --input-price-usd-micros-per-million-tokens <input-price> \
   --output-price-usd-micros-per-million-tokens <output-price> \
@@ -199,7 +200,9 @@ kriya ask \
   --json
 ```
 
-Only non-streaming `POST /chat/completions` for one OpenAI-compatible dialect is implemented. The request contains the model identifier, `max_completion_tokens`, `stream: false`, one system instruction and one user message. It contains no tool schema. Redirects and retries are disabled. Remote routes must use HTTPS; plain HTTP is accepted only for loopback test servers. No claim is made that every API marketed as OpenAI-compatible is supported.
+Only non-streaming `POST /chat/completions` for one OpenAI-compatible dialect is implemented. The request contains the model identifier, `max_completion_tokens`, `stream: false`, one system instruction and one user message. It contains no tool schema. Redirects are disabled and the pinned reqwest client is explicitly configured with its never-retry policy. Remote routes must use HTTPS; plain HTTP is accepted only for loopback test servers. No claim is made that every API marketed as OpenAI-compatible is supported. Reports count logical application-level dispatch attempts; local code cannot always prove whether a failed attempt completed at the network layer, while the never-retry policy prevents the HTTP client from issuing additional retry requests for that logical dispatch.
+
+The response must contain a returned `model` exactly equal to the requested identifier. Aliases that resolve to a different returned snapshot identifier are not accepted in this slice because Kriya does not implement alias mapping in this slice; use an exact approved model identifier whose response identity matches it. Missing or mismatched identity is a typed failure and the requested model's prices are not applied to that response. Non-null `tool_calls` or legacy `function_call` fields are rejected even when textual content is also present; null optional fields remain ordinary absent fields.
 
 The data that can leave the local environment is limited to the explicit question, the exact bytes of the selected files, their logical paths, file byte counts/digests in message framing, the fixed instruction, model identifier, output cap and non-streaming setting. `--approved-data-class` is a provenance label for the owner's authorization decision; it is not a scanner and cannot prove that a selected file is safe to disclose. The user remains responsible for selecting only approved files.
 
@@ -207,14 +210,13 @@ If `--expect-snapshot` is supplied and the newly captured snapshot digest differ
 
 ## Cost, timeout and cancellation controls
 
-Cost accounting uses integer micro-USD. Before dispatch Kriya reserves a conservative maximum from:
+Cost accounting uses integer micro-USD. Live admission currently supports one explicit input-bound policy, `serialized-request-bytes-v1`. It uses the exact serialized JSON request byte count as the pre-dispatch input-token upper bound. This is deliberately not a universal bytes-to-tokens conversion and not exact tokenizer evidence. It is valid only when the owner has determined, for the approved provider and model, that billable input tokenization of the supplied wire content and represented chat framing cannot exceed that serialized byte count and that the route does not add hidden billable input tokens. If that determination cannot be made, the route is not supported by this implementation. Dry-run previews do not require the policy.
 
-- the owner-approved input-token ceiling;
-- the requested output-token cap;
-- the supplied input/cached-input/output rates; and
-- the documented assumption that cached input is a subset of prompt input while reasoning tokens are already included in billed completion tokens.
+Before dispatch Kriya requires the owner-approved input-token ceiling to be at least that computed bound, then reserves a conservative maximum from the computed input-token upper bound, requested output-token cap and supplied input/cached-input/output rates. The owner ceiling remains a separate authorization ceiling; it is not treated as evidence about request size. If no enforceable upper bound can be established, admission fails before dispatch with `input_token_ceiling_below_computed_bound` or missing input-bound configuration.
 
-The input rate must be the highest applicable input-side rate for the approved model and route, including any cache-write or other input-class charge. When a cached-input rate is supplied, observed cached tokens are priced in that subclass and the remaining prompt tokens at the conservative input rate; without a cached-input rate, all prompt tokens use the conservative input rate. If a provider uses billing dimensions that cannot be represented conservatively by the supplied rates, do not use that route. Kriya does not bundle a tokenizer or claim exact pre-dispatch input-token counts. Missing usage, inconsistent usage subclasses, missing pricing or arithmetic overflow produce unknown cost rather than zero. A provider-reported charge above the reservation is a cost-control violation. Local timeout or cancellation cannot prove that the provider stopped work or stopped billing, so those outcomes remain unresolved rather than free.
+The input rate must be the highest applicable input-side rate for the approved model and route, including any cache-write or other input-class charge. Cached input is a subset of prompt input and reasoning tokens are already included in billed completion tokens. Input subclasses are combined in integer numerator arithmetic and rounded once, so internally consistent usage within the token bounds cannot exceed the reservation merely because cached and uncached fractions were rounded separately.
+
+After a response Kriya independently compares reported prompt tokens with the owner input ceiling and computed input upper bound, completion tokens with the output cap, and assessed cost with the reservation. Violations are machine-readable in `cost.assessment.violations` and are preserved even when another usage measurement is missing or inconsistent. Missing usage, inconsistent usage subclasses, missing pricing, unsupported model identity or arithmetic overflow produce unknown cost rather than zero. Local timeout or cancellation cannot prove that the provider stopped work or stopped billing, so those outcomes remain unresolved rather than free.
 
 The total timeout is a monotonic local deadline around the single request. The connection timeout applies to connection establishment. Ctrl-C requests local cancellation of the outstanding future. No retry or follow-up request is started after timeout or cancellation.
 
@@ -222,15 +224,19 @@ The total timeout is a monotonic local deadline around the single request. The c
 
 `kriya ask` uses distinct nonzero statuses for important classes:
 
-- `0`: successful textual answer or successful dry run;
-- `1`: provider/transport/response operational failure or another internal failure;
+- `0`: successful dry run, or a complete textual answer whose usage and cost assessment establish compliance with all resource ceilings;
+- `1`: provider/transport/response operational failure, including missing or unexpected returned-model identity, or another internal failure;
 - `2`: CLI argument parsing failure;
 - `3`: context/disclosure validation failure;
 - `4`: authorization, provider configuration, accounting or preflight resource failure;
 - `5`: local timeout;
-- `6`: local cancellation.
+- `6`: local cancellation;
+- `7`: the provider interaction completed but accounting is unresolved or incomplete (for example missing, incomplete or inconsistent usage);
+- `8`: a confirmed input-token, output-token or spending-limit violation.
 
-A response with `finish_reason: "length"` is reported as truncated rather than a complete answer. Refusals, empty answers, unexpected tool calls and unsupported response shapes are typed outcomes. Provider error bodies are not echoed into normal diagnostics. Raw requests and responses are not persisted automatically.
+The final exit status is derived after provider response parsing and accounting assessment, not from answer availability alone. The machine-readable top-level `status` is operational (`success`, `failed`, `timeout`, `cancelled`, `accounting_unresolved` or `resource_violation` in live mode). `outcome.kind` separately records answer availability or provider failure, `cost.assessment.status` records usage/cost evidence, and `cost.assessment.resource_compliance` records resource compliance. A textual answer can remain available in `outcome.answer` when the operational status is `resource_violation` or `accounting_unresolved`.
+
+A response with `finish_reason: "length"` is reported as truncated rather than a complete answer. Refusals, empty answers, unexpected tool or function calls and unsupported response shapes are typed outcomes. Provider error bodies are not echoed into normal diagnostics. Raw requests and responses are not persisted automatically.
 
 ## Reading order
 
@@ -247,7 +253,7 @@ A response with `finish_reason: "length"` is reported as truncated rather than a
 
 Kriya distinguishes mechanical verification, offline development evidence, A/A calibration, controlled A/B evidence, held-out validation, production dogfooding, and causal claims. Passing implementation tests does not prove that a behavioral feature improves outcomes. A discretionary policy must be independently enableable, disableable, versioned, measured, reversible, and eligible for retirement.
 
-The owner can now exercise a small read-only coding-assistance alpha over explicitly selected files with an owner-approved model, bounded requests, enforceable cost controls, sanitized errors, and no shell execution or workspace mutation. Live model use still requires separate approval of provider, model, data disclosure, and spending. Owner acceptance with a real authorized model remains necessary before calling the workflow useful in practice.
+The owner can now exercise a small read-only coding-assistance alpha over explicitly selected files with an owner-approved exact model, bounded requests, explicit cost controls under the documented input-bound policy, sanitized errors, and no shell execution or workspace mutation. Live model use still requires separate approval of provider, model, data disclosure, and spending. Owner acceptance with a real authorized model remains necessary before calling the workflow useful in practice.
 
 ## Licensing and provenance
 
