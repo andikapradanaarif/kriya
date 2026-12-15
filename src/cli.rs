@@ -74,6 +74,10 @@ struct AskArgs {
     #[arg(long)]
     authorize_live: bool,
 
+    /// Owner-approved data class for the selected files, required for live use.
+    #[arg(long)]
+    approved_data_class: Option<String>,
+
     /// OpenAI-compatible base URL whose path precedes /chat/completions.
     /// If omitted in live mode, KRIYA_OPENAI_BASE_URL is inspected.
     #[arg(long)]
@@ -87,17 +91,17 @@ struct AskArgs {
     #[arg(long, default_value = "KRIYA_OPENAI_API_KEY")]
     api_key_env: String,
 
-    /// Total monotonic request deadline in milliseconds.
-    #[arg(long, default_value_t = 30_000)]
-    timeout_ms: u64,
+    /// Total monotonic request deadline in milliseconds; required for live use.
+    #[arg(long)]
+    timeout_ms: Option<u64>,
 
-    /// Connection timeout in milliseconds.
-    #[arg(long, default_value_t = 5_000)]
-    connect_timeout_ms: u64,
+    /// Connection timeout in milliseconds; required for live use.
+    #[arg(long)]
+    connect_timeout_ms: Option<u64>,
 
-    /// Maximum completion tokens requested from the provider.
-    #[arg(long, default_value_t = 2_048)]
-    max_output_tokens: u64,
+    /// Maximum completion tokens requested from the provider; required for live use.
+    #[arg(long)]
+    max_output_tokens: Option<u64>,
 
     /// Owner-approved upper bound for input tokens on this model and route.
     #[arg(long)]
@@ -187,6 +191,7 @@ fn run_ask_command(args: AskArgs) -> ExitCode {
                 rates,
                 reservation,
                 serialized,
+                approved_data_class,
             } = *plan;
             let runtime = match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -213,6 +218,7 @@ fn run_ask_command(args: AskArgs) -> ExitCode {
                 &rates,
                 reservation,
                 exchange,
+                &approved_data_class,
             );
             print_ask_report(&report, args.json, exit)
         }
@@ -242,6 +248,7 @@ struct LiveAskPlan {
     rates: RateCard,
     reservation: crate::accounting::CostReservation,
     serialized: crate::openai::SerializedChatCompletionRequest,
+    approved_data_class: String,
 }
 
 enum AskPlan {
@@ -263,7 +270,7 @@ fn prepare_ask(args: &AskArgs, limits: &ContextLimits) -> Result<AskPlan, AskFai
         let sizes = measure_request_sizes(
             &snapshot,
             args.model.as_deref(),
-            args.max_output_tokens,
+            args.max_output_tokens.or(Some(2_048)).unwrap(),
             limits,
         )?;
         return Ok(AskPlan::Dry(Box::new(dry_run_report(
@@ -305,14 +312,24 @@ fn prepare_ask(args: &AskArgs, limits: &ContextLimits) -> Result<AskPlan, AskFai
         args.output_price_usd_micros_per_million_tokens,
         "--output-price-usd-micros-per-million-tokens",
     )?;
+    let timeout_ms = required_live_value(args.timeout_ms, "--timeout-ms")?;
+    let connect_timeout_ms = required_live_value(args.connect_timeout_ms, "--connect-timeout-ms")?;
+    let max_output_tokens = required_live_value(args.max_output_tokens, "--max-output-tokens")?;
+    let approved_data_class = args
+        .approved_data_class
+        .clone()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or(AskFailure::MissingProviderConfiguration {
+            setting: "--approved-data-class",
+        })?;
 
     let config = OpenAiCompatibleConfig::new(
         &base_url,
         model,
         api_key,
-        Duration::from_millis(args.timeout_ms),
-        Duration::from_millis(args.connect_timeout_ms),
-        args.max_output_tokens,
+        Duration::from_millis(timeout_ms),
+        Duration::from_millis(connect_timeout_ms),
+        max_output_tokens,
         limits.max_response_bytes,
     )?;
     let rates = RateCard {
@@ -323,7 +340,7 @@ fn prepare_ask(args: &AskArgs, limits: &ContextLimits) -> Result<AskPlan, AskFai
     };
     let authorization = CostAuthorization {
         approved_max_input_tokens,
-        max_output_tokens: args.max_output_tokens,
+        max_output_tokens,
         max_cost_usd_micros,
     };
     let (serialized, reservation) =
@@ -338,6 +355,7 @@ fn prepare_ask(args: &AskArgs, limits: &ContextLimits) -> Result<AskPlan, AskFai
         rates,
         reservation,
         serialized,
+        approved_data_class,
     })))
 }
 

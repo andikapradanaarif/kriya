@@ -148,6 +148,8 @@ fn live_args(root: &str, address: SocketAddr, json: bool) -> Vec<String> {
         "--question".to_string(),
         "Explain the selected function.".to_string(),
         "--authorize-live".to_string(),
+        "--approved-data-class".to_string(),
+        "owner-selected-source".to_string(),
         "--provider-base-url".to_string(),
         format!("http://{address}/v1"),
         "--model".to_string(),
@@ -196,6 +198,27 @@ fn stderr(output: &Output) -> String {
     String::from_utf8(output.stderr.clone()).unwrap()
 }
 
+fn dry_snapshot_id(root: &str) -> String {
+    let args = vec![
+        "ask".to_string(),
+        "--workspace-root".to_string(),
+        root.to_string(),
+        "--file".to_string(),
+        "src/selected.rs".to_string(),
+        "--question".to_string(),
+        "Explain the selected function.".to_string(),
+        "--dry-run".to_string(),
+        "--json".to_string(),
+    ];
+    let output = run_live(&args);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    value["context"]["snapshot_sha256"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
 fn workspace() -> (tempfile::TempDir, String) {
     let temp = tempfile::tempdir().unwrap();
     let root = canonical(&temp);
@@ -219,7 +242,10 @@ fn successful_cli_loopback_request_is_bounded_sanitized_and_machine_readable() {
         "200 OK",
         success_body("The selected function returns true.", true),
     );
-    let args = live_args(&root, server.address, true);
+    let snapshot_id = dry_snapshot_id(&root);
+    let mut args = live_args(&root, server.address, true);
+    args.push("--expect-snapshot".to_string());
+    args.push(snapshot_id);
 
     let output = run_live(&args);
 
@@ -269,6 +295,31 @@ fn successful_cli_loopback_request_is_bounded_sanitized_and_machine_readable() {
     assert!(user.contains("fn selected() -> bool {\n    true\n}\n"));
     assert!(!user.contains("UNSELECTED_SECRET"));
     assert!(!user.contains("must-never-leave-localhost"));
+}
+
+#[test]
+fn live_requires_explicit_deadline_output_limit_and_data_class() {
+    for flag in [
+        "--timeout-ms",
+        "--connect-timeout-ms",
+        "--max-output-tokens",
+        "--approved-data-class",
+    ] {
+        let (_temp, root) = workspace();
+        let server = start_server("200 OK", success_body("must not be used", true));
+        let mut args = live_args(&root, server.address, true);
+        let position = args.iter().position(|arg| arg == flag).unwrap();
+        args.drain(position..=position + 1);
+
+        let output = run_live(&args);
+
+        assert!(!output.status.success(), "{flag} unexpectedly accepted");
+        assert_eq!(output.status.code(), Some(4));
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(value["error"]["kind"], "missing_provider_configuration");
+        assert!(value["error"]["message"].as_str().unwrap().contains(flag));
+        assert_eq!(server.count.load(Ordering::SeqCst), 0);
+    }
 }
 
 #[test]
@@ -359,4 +410,51 @@ fn missing_usage_is_null_and_cost_is_unknown_not_zero() {
         "unknown_missing_usage"
     );
     assert!(value["cost"]["assessment"]["amount_usd_micros"].is_null());
+}
+
+#[test]
+fn rejected_live_selection_produces_zero_provider_requests() {
+    let (_temp, root) = workspace();
+    let server = start_server("200 OK", success_body("must not be used", true));
+    let mut args = live_args(&root, server.address, true);
+    let file_position = args
+        .iter()
+        .position(|arg| arg == "src/selected.rs")
+        .unwrap();
+    args[file_position] = "missing.rs".to_string();
+
+    let output = run_live(&args);
+
+    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(3));
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["error"]["kind"], "missing_file");
+    assert_eq!(value["network_requests"], 0);
+    thread::sleep(Duration::from_millis(25));
+    assert_eq!(server.count.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn changed_file_invalidates_the_expected_snapshot_before_transmission() {
+    let (_temp, root) = workspace();
+    let snapshot_id = dry_snapshot_id(&root);
+    write_file(
+        Path::new(&root),
+        "src/selected.rs",
+        b"fn selected() -> bool {\n    false // changed after review\n}\n",
+    );
+    let server = start_server("200 OK", success_body("must not be used", true));
+    let mut args = live_args(&root, server.address, true);
+    args.push("--expect-snapshot".to_string());
+    args.push(snapshot_id);
+
+    let output = run_live(&args);
+
+    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(3));
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["error"]["kind"], "snapshot_mismatch");
+    assert_eq!(value["network_requests"], 0);
+    thread::sleep(Duration::from_millis(25));
+    assert_eq!(server.count.load(Ordering::SeqCst), 0);
 }

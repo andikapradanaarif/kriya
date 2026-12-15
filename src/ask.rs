@@ -153,6 +153,8 @@ pub struct AskSizeReport {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct CostReport {
+    pub pricing_policy_version: String,
+    pub rate_card: Option<RateCard>,
     pub reservation: Option<CostReservation>,
     pub assessment: CostAssessment,
     pub input_token_ceiling_basis: String,
@@ -174,10 +176,17 @@ pub struct ProviderReport {
     pub timeout_ms: u64,
     pub connect_timeout_ms: u64,
     pub max_output_tokens: u64,
+    pub stream: bool,
+    pub tools_included: bool,
+    pub approved_data_class: String,
 }
 
 impl ProviderReport {
-    fn new(metadata: &ProviderExchangeMetadata, config: &OpenAiCompatibleConfig) -> Self {
+    fn new(
+        metadata: &ProviderExchangeMetadata,
+        config: &OpenAiCompatibleConfig,
+        approved_data_class: &str,
+    ) -> Self {
         Self {
             dialect: metadata.dialect.clone(),
             endpoint: metadata.endpoint.clone(),
@@ -192,6 +201,9 @@ impl ProviderReport {
             timeout_ms: config.timeout().as_millis() as u64,
             connect_timeout_ms: config.connect_timeout().as_millis() as u64,
             max_output_tokens: config.max_output_tokens(),
+            stream: false,
+            tools_included: false,
+            approved_data_class: approved_data_class.to_string(),
         }
     }
 }
@@ -329,6 +341,8 @@ pub fn dry_run_report(
         outcome: None,
         usage: None,
         cost: CostReport {
+            pricing_policy_version: "kriya.cli-rate-card.v1".to_string(),
+            rate_card: None,
             reservation: None,
             assessment: CostAssessment::not_applicable(
                 "dry run performs no provider request and reserves no spend",
@@ -348,6 +362,7 @@ pub fn live_report(
     rates: &RateCard,
     reservation: CostReservation,
     exchange: ProviderExchange,
+    approved_data_class: &str,
 ) -> AskReport {
     let status = match &exchange.outcome {
         AskProviderOutcome::Answer { .. } => AskStatus::Answer,
@@ -358,7 +373,7 @@ pub fn live_report(
     let assessment = cost_assessment_for_exchange(&exchange, rates, &reservation);
     let usage = exchange.usage;
     let outcome = exchange.outcome;
-    let provider = ProviderReport::new(&exchange.metadata, config);
+    let provider = ProviderReport::new(&exchange.metadata, config, approved_data_class);
     let network_requests = provider.network_requests;
 
     AskReport {
@@ -374,6 +389,8 @@ pub fn live_report(
         outcome: Some(outcome),
         usage,
         cost: CostReport {
+            pricing_policy_version: "kriya.cli-rate-card.v1".to_string(),
+            rate_card: Some(rates.clone()),
             reservation: Some(reservation),
             assessment,
             input_token_ceiling_basis:
@@ -418,6 +435,8 @@ pub fn failure_report(mode: AskMode, limits: ContextLimits, failure: &AskFailure
         outcome: None,
         usage: None,
         cost: CostReport {
+            pricing_policy_version: "kriya.cli-rate-card.v1".to_string(),
+            rate_card: None,
             reservation: None,
             assessment: CostAssessment::not_applicable(
                 "validation failed before any provider request",
