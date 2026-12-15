@@ -1,0 +1,24 @@
+# Rust build output (Cargo.lock remains trackable).
+/target/
+**/*.rs.bk
+
+# OS artifacts.
+.DS_Store
+
+# Local secrets and environment configuration.
+.env
+.env.*
+!.env.example
+
+# Private local state and operational data.
+.local/
+.kriya/
+
+# EpocNote-derived local indexes if that optional experiment is adopted.
+# Markdown under .context/ remains trackable.
+.context/.epocnote.sqlite*
+.context/notes/.epocnote-tmp-*
+
+# Local benchmark output; versioned manifests and intentional fixtures stay trackable.
+/benchmarks/local/
+/eval/local/
