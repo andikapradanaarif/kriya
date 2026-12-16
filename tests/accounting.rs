@@ -1,7 +1,9 @@
 use kriya::accounting::{
-    assess_usage_cost, reserve_request_cost as reserve_request_cost_inner, AccountingError,
-    CostAssessment, CostAuthorization, CostReservation, CostStatus, InputTokenBoundPolicy,
-    InputTokenUpperBound, RateCard, ResourceCompliance, ResourceViolation, UsageObservation,
+    assess_usage_cost, assess_zero_priced_usage_cost,
+    reserve_request_cost as reserve_request_cost_inner, reserve_zero_priced_request,
+    AccountingError, CostAssessment, CostAuthorization, CostReservation, CostStatus,
+    InputTokenBoundPolicy, InputTokenUpperBound, RateCard, ResourceCompliance, ResourceViolation,
+    UsageObservation, ZeroCostAuthorization,
 };
 
 fn reserve_request_cost(
@@ -430,10 +432,10 @@ fn assessed_input_cost_matches_hand_computed_fractional_boundaries() {
 #[test]
 fn post_response_cost_arithmetic_overflow_is_explicitly_unknown() {
     let reservation = CostReservation {
-        input_token_ceiling: 1,
-        owner_input_token_ceiling: 1,
-        input_token_upper_bound: 1,
-        input_token_bound_policy: InputTokenBoundPolicy::SerializedRequestBytesV1,
+        input_token_ceiling: Some(1),
+        owner_input_token_ceiling: Some(1),
+        input_token_upper_bound: Some(1),
+        input_token_bound_policy: Some(InputTokenBoundPolicy::SerializedRequestBytesV1),
         output_token_ceiling: 1,
         input_cost_usd_micros: 0,
         output_cost_usd_micros: 0,
@@ -494,4 +496,176 @@ fn token_violations_are_preserved_when_paired_usage_is_missing() {
             ceiling_tokens: 1_000
         }
     )));
+}
+
+fn zero_rates() -> RateCard {
+    RateCard {
+        input_usd_micros_per_million_tokens: 0,
+        cached_input_usd_micros_per_million_tokens: Some(0),
+        output_usd_micros_per_million_tokens: 0,
+    }
+}
+
+#[test]
+fn zero_priced_reservation_has_no_fabricated_input_bound() {
+    let reservation = reserve_zero_priced_request(ZeroCostAuthorization {
+        max_output_tokens: 4_096,
+        max_cost_usd_micros: 0,
+    })
+    .unwrap();
+
+    assert_eq!(reservation.total_cost_usd_micros, 0);
+    assert_eq!(reservation.input_cost_usd_micros, 0);
+    assert_eq!(reservation.output_cost_usd_micros, 0);
+    assert_eq!(reservation.output_token_ceiling, 4_096);
+    assert_eq!(reservation.input_token_ceiling, None);
+    assert_eq!(reservation.owner_input_token_ceiling, None);
+    assert_eq!(reservation.input_token_upper_bound, None);
+    assert_eq!(reservation.input_token_bound_policy, None);
+}
+
+#[test]
+fn zero_priced_reservation_requires_explicit_zero_spending_ceiling() {
+    let error = reserve_zero_priced_request(ZeroCostAuthorization {
+        max_output_tokens: 4_096,
+        max_cost_usd_micros: 1,
+    })
+    .unwrap_err();
+
+    assert_eq!(
+        error,
+        AccountingError::NonZeroCostCeilingForZeroPricedRoute { ceiling: 1 }
+    );
+}
+
+#[test]
+fn zero_priced_assessment_is_zero_even_when_usage_is_missing() {
+    let reservation = reserve_zero_priced_request(ZeroCostAuthorization {
+        max_output_tokens: 4_096,
+        max_cost_usd_micros: 0,
+    })
+    .unwrap();
+
+    let assessment = assess_zero_priced_usage_cost(None, &reservation);
+
+    assert_eq!(assessment.status, CostStatus::ZeroPriced);
+    assert_eq!(assessment.amount_usd_micros, Some(0));
+    assert_eq!(assessment.resource_compliance, ResourceCompliance::Unknown);
+    assert!(assessment.detail.contains("usage is missing"));
+    assert!(!assessment.detail.contains("resource use is zero"));
+}
+
+#[test]
+fn zero_priced_assessment_observes_usage_without_confusing_it_with_cost() {
+    let reservation = reserve_zero_priced_request(ZeroCostAuthorization {
+        max_output_tokens: 4_096,
+        max_cost_usd_micros: 0,
+    })
+    .unwrap();
+    let usage = UsageObservation {
+        prompt_tokens: Some(12_000),
+        cached_input_tokens: Some(3_000),
+        completion_tokens: Some(900),
+        reasoning_tokens: Some(400),
+        total_tokens: Some(12_900),
+        ..UsageObservation::default()
+    };
+
+    let assessment = assess_zero_priced_usage_cost(Some(&usage), &reservation);
+
+    assert_eq!(assessment.status, CostStatus::ZeroPriced);
+    assert_eq!(assessment.amount_usd_micros, Some(0));
+    assert_eq!(
+        assessment.resource_compliance,
+        ResourceCompliance::Compliant
+    );
+    assert!(assessment.violations.is_empty());
+}
+
+#[test]
+fn zero_priced_output_violation_remains_a_resource_violation() {
+    let reservation = reserve_zero_priced_request(ZeroCostAuthorization {
+        max_output_tokens: 100,
+        max_cost_usd_micros: 0,
+    })
+    .unwrap();
+    let usage = UsageObservation {
+        prompt_tokens: Some(10),
+        completion_tokens: Some(101),
+        total_tokens: Some(111),
+        ..UsageObservation::default()
+    };
+
+    let assessment = assess_zero_priced_usage_cost(Some(&usage), &reservation);
+
+    assert_eq!(assessment.status, CostStatus::ZeroPriced);
+    assert_eq!(assessment.amount_usd_micros, Some(0));
+    assert_eq!(
+        assessment.resource_compliance,
+        ResourceCompliance::Violation
+    );
+    assert!(assessment.violations.iter().any(|violation| matches!(
+        violation,
+        ResourceViolation::OutputTokenCeilingExceeded {
+            observed_tokens: 101,
+            ceiling_tokens: 100
+        }
+    )));
+}
+
+#[test]
+fn zero_priced_inconsistent_usage_is_not_resource_compliant() {
+    let reservation = reserve_zero_priced_request(ZeroCostAuthorization {
+        max_output_tokens: 100,
+        max_cost_usd_micros: 0,
+    })
+    .unwrap();
+    let usage = UsageObservation {
+        prompt_tokens: Some(10),
+        cached_input_tokens: Some(11),
+        completion_tokens: Some(5),
+        total_tokens: Some(15),
+        ..UsageObservation::default()
+    };
+
+    let assessment = assess_zero_priced_usage_cost(Some(&usage), &reservation);
+
+    assert_eq!(assessment.status, CostStatus::ZeroPriced);
+    assert_eq!(assessment.amount_usd_micros, Some(0));
+    assert_eq!(assessment.resource_compliance, ResourceCompliance::Unknown);
+    assert!(assessment.detail.contains("internally inconsistent"));
+}
+
+#[test]
+fn caller_supplied_zero_rate_card_alone_is_not_zero_price_qualification() {
+    let reservation = reserve_zero_priced_request(ZeroCostAuthorization {
+        max_output_tokens: 4_096,
+        max_cost_usd_micros: 0,
+    })
+    .unwrap();
+
+    let assessment = assess_usage_cost(None, Some(&zero_rates()), &reservation);
+
+    assert_eq!(assessment.status, CostStatus::UnknownMissingUsage);
+    assert_eq!(assessment.amount_usd_micros, None);
+}
+
+#[test]
+fn zero_priced_partial_usage_preserves_the_resource_evidence_gap() {
+    let reservation = reserve_zero_priced_request(ZeroCostAuthorization {
+        max_output_tokens: 4_096,
+        max_cost_usd_micros: 0,
+    })
+    .unwrap();
+    let usage = UsageObservation {
+        completion_tokens: Some(8),
+        ..UsageObservation::default()
+    };
+
+    let assessment = assess_zero_priced_usage_cost(Some(&usage), &reservation);
+
+    assert_eq!(assessment.status, CostStatus::ZeroPriced);
+    assert_eq!(assessment.amount_usd_micros, Some(0));
+    assert_eq!(assessment.resource_compliance, ResourceCompliance::Unknown);
+    assert!(assessment.detail.contains("omits prompt or completion"));
 }

@@ -2,7 +2,7 @@
 
 Kriya is a research-informed software product. Each milestone should make an engineering task easier to complete or establish a specific reliability requirement for that task. Review usability, correctness and maintainability in every increment.
 
-**Current state** · M1 is in progress. The CLI can simulate a repair and preview explicitly selected context. PR #3 verified the provider workflow against synthetic loopback responses. Hosted model calls, isolated execution, durable sessions and independently verified patches remain unavailable. Crush remains the daily driver and comparator. Ganesh remains independent and optional.
+**Current state** · M1 is in progress. The CLI can simulate a repair and preview explicitly selected context. PR #3 verified the provider workflow against synthetic loopback responses. The first OpenCode Go route is offline-qualified but has no live compatibility or acceptance evidence yet. Isolated execution, durable sessions and independently verified patches remain unavailable. Crush remains the daily driver and comparator. Ganesh remains independent and optional.
 
 **Next goal** · Let an engineer ask a question about selected files and check the answer against the source. Qualify one provider and run the [first product acceptance exercise](#proposed-first-product-acceptance-exercise) with owner approval. Record whether the answer helped the engineer make a decision and how much correction it required.
 
@@ -48,7 +48,7 @@ The first task is a small, original POSIX-shell fixture with an off-by-one error
 | 7. Validate the external comparison | 3, 5–6 | Export versioned trial summary and provenance, synthetic Harbor records and separate run identity. Detect wrong model, missing fields, duplicate IDs and no-op treatment | In disposable evaluator output compare foreign ingest to hand-checked expected rows. Run both fixtures twice and compare reconstructed state | No Go rewrite or frozen edits. Foreign telemetry can silently lose usage |
 | 8. Establish a memory-off baseline | 7, owner-approved model disclosure, protocol and spend | Freeze new pilot, check wire and mechanism parity, run authorized real tasks then A/A at agreed size. Report quality, cost, attention and attainable precision | Independent scoring, reconcile every scheduled cell, retain all attempts and uncertainty. Stop at the ceiling | No product superiority claim or memory arm. Weak power or route drift may preclude A/B |
 
-Work packages 1–5 close the M1 execution kernel. Package 6 has begun as the PR #3 read-only product alpha because it grants no execution authority; it does not close M1 and must not bypass the journal, isolation, or verification requirements for real coding. The implemented alpha is controlled-loopback-tested only until PR #3.1 qualifies one owner-approved route and live acceptance occurs. Packages 7–8 are evaluation-readiness work. A memory-off baseline is required before behavioral or comparative claims, not before calling the offline kernel complete.
+Work packages 1–5 close the M1 execution kernel. Package 6 has begun as the PR #3 read-only product alpha because it grants no execution authority; it does not close M1 and must not bypass the journal, isolation, or verification requirements for real coding. The implemented alpha has controlled-loopback evidence plus an offline-qualified OpenCode Go route; live Ember compatibility and product acceptance remain open. Packages 7–8 are evaluation-readiness work. A memory-off baseline is required before behavioral or comparative claims, not before calling the offline kernel complete.
 
 For implementation changes require `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked`. Require the isolated integration test from package 4 onward. `cargo build --locked --release` is required before a PR claims distributable behavior. M1 closes when the offline fixture, journal, isolation, cancellation, candidate extraction and frozen-candidate checks pass their acceptance criteria. A fake-only pass cannot close the isolated execution milestone.
 
@@ -68,6 +68,8 @@ Treat this sequence as a proposal and subdivide further if a diff becomes hard t
 
 This is a logical planning label, not a guaranteed GitHub pull-request number. Its objective is to enable one genuinely usable, explicitly authorized read-only provider route with defensible token and spending accounting. It should be small and independently reviewed. Do not treat it as approval for a second provider dialect or a general provider framework.
 
+Current implementation status: the owner-selected OpenCode Go `muse-ember-1.1-free` route now has narrow runtime catalog qualification, zero-spend reservation, exact route/model binding, offline protocol-preparation tests and a simplified `--provider opencode-go` CLI profile. No live inference or product acceptance has occurred yet because the dedicated `OPENCODE_GO_API_KEY` credential was unavailable in the implementation environment; the request count remains zero. Do not close this package until the smoke test and bounded owner-authorized question sequence have been completed or explicitly re-decided.
+
 Investigate the following strategies in order of applicability to the actual approved provider:
 
 1. trusted provider-enforced input and spending limits;
@@ -81,7 +83,7 @@ The qualification evidence should establish:
 
 - exact provider route and model identity;
 - request and response protocol compatibility;
-- tokenization and message-framing assumptions;
+- tokenization and message-framing assumptions, or an explicit reason they are unnecessary for monetary admission;
 - applicable pricing dimensions and price versions;
 - context-window and output-token limits;
 - a defensible pre-dispatch spending reservation;

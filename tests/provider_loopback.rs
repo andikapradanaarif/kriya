@@ -200,7 +200,7 @@ async fn invoke_with_body(
     let (address, count, server) = spawn_response_server(status_line, body).await;
     let config = config(address, max_response_bytes);
     let prepared = prepared_loopback_request(&workspace.snapshot, config);
-    let completed = prepared.dispatch(std::future::pending()).await;
+    let completed = prepared.dispatch(std::future::pending()).await.unwrap();
     let captured = server.await.unwrap();
     (completed, captured, count, workspace)
 }
@@ -297,7 +297,7 @@ async fn admitted_bytes_route_and_cost_policy_remain_paired_through_dispatch() {
     let admitted_bytes = prepared.serialized_request().bytes().to_vec();
     let reservation = *prepared.cost_policy().reservation();
 
-    let completed = prepared.dispatch(std::future::pending()).await;
+    let completed = prepared.dispatch(std::future::pending()).await.unwrap();
     let captured = server.await.unwrap();
 
     assert_eq!(completed.config().endpoint(), &expected_endpoint);
@@ -460,7 +460,7 @@ async fn timeout_while_awaiting_response_is_terminal_and_single_request() {
     )
     .unwrap();
     let prepared = prepared_loopback_request(&workspace.snapshot, config);
-    let completed = prepared.dispatch(std::future::pending()).await;
+    let completed = prepared.dispatch(std::future::pending()).await.unwrap();
 
     assert!(matches!(
         completed.exchange().outcome,
@@ -502,7 +502,7 @@ async fn cancellation_drops_the_inflight_request_and_starts_no_followup() {
 
     received_rx.await.unwrap();
     cancel_tx.send(()).unwrap();
-    let completed = invocation.await.unwrap();
+    let completed = invocation.await.unwrap().unwrap();
 
     assert!(matches!(
         completed.exchange().outcome,

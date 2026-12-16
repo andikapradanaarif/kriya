@@ -7,5 +7,6 @@ pub mod demo;
 pub mod executor;
 pub mod fixture;
 pub mod openai;
+pub mod opencode_go;
 pub mod protocol;
 pub mod provider;

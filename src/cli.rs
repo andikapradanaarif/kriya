@@ -1,9 +1,11 @@
 use crate::accounting::{
-    CostAuthorization, InputTokenBoundPolicy, InputTokenBoundQualification, RateCard,
+    AccountingError, CostAuthorization, InputTokenBoundPolicy, InputTokenBoundQualification,
+    RateCard, ZeroCostAuthorization,
 };
 use crate::ask::{
     dry_run_report, failure_report, live_report, live_size_report, measure_request_sizes,
-    operational_exit_code, prepare_live_request, render_ask_human, AskFailure, AskMode, AskReport,
+    operational_exit_code, prepare_live_request, prepare_zero_priced_live_request,
+    render_ask_human, AskFailure, AskMode, AskReport,
 };
 use crate::context::{
     build_context_snapshot, validate_snapshot_identity, ContextLimits, ContextPreview,
@@ -12,6 +14,13 @@ use crate::controller::TerminalStatus;
 use crate::demo::{run_demo, DemoReport};
 use crate::executor::ExitStatus;
 use crate::openai::OpenAiCompatibleConfig;
+use crate::opencode_go::{
+    fetch_current_zero_price_qualification, OPENCODE_GO_API_KEY_ENV, OPENCODE_GO_BASE_URL,
+    OPENCODE_GO_DEFAULT_CONNECT_TIMEOUT_MS, OPENCODE_GO_DEFAULT_MAX_OUTPUT_TOKENS,
+    OPENCODE_GO_DEFAULT_TIMEOUT_MS, OPENCODE_GO_MAX_CONNECT_TIMEOUT_MS,
+    OPENCODE_GO_MAX_OUTPUT_TOKENS, OPENCODE_GO_MAX_TIMEOUT_MS, OPENCODE_GO_MODEL,
+    OPENCODE_GO_PROVIDER,
+};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::env;
 use std::fmt::Write as _;
@@ -55,6 +64,12 @@ impl From<InputTokenBoundPolicyArg> for InputTokenBoundPolicy {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum ProviderArg {
+    /// OpenCode Go's currently qualified zero-priced Muse Ember route.
+    OpencodeGo,
+}
+
 #[derive(Debug, Args)]
 struct DemoArgs {
     /// Emit stable machine-readable JSON instead of human-readable text.
@@ -96,6 +111,10 @@ struct AskArgs {
     #[arg(long)]
     approved_data_class: Option<String>,
 
+    /// Qualified provider profile. `opencode-go` is the only external live route.
+    #[arg(long, value_enum)]
+    provider: Option<ProviderArg>,
+
     /// OpenAI-compatible base URL whose path precedes /chat/completions.
     /// If omitted in live mode, KRIYA_OPENAI_BASE_URL is inspected.
     #[arg(long)]
@@ -106,8 +125,8 @@ struct AskArgs {
     model: Option<String>,
 
     /// Name of the environment variable containing the API key.
-    #[arg(long, default_value = "KRIYA_OPENAI_API_KEY")]
-    api_key_env: String,
+    #[arg(long)]
+    api_key_env: Option<String>,
 
     /// Total monotonic request deadline in milliseconds; required for live use.
     #[arg(long)]
@@ -208,7 +227,17 @@ fn run_demo_command(args: DemoArgs) -> ExitCode {
 
 fn run_ask_command(args: AskArgs) -> ExitCode {
     let limits = context_limits(&args);
-    match prepare_ask(&args, &limits) {
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("failed to initialize bounded async transport runtime: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match runtime.block_on(prepare_ask(&args, &limits)) {
         Ok(AskPlan::Dry(report)) => print_ask_report(&report, args.json, ExitCode::SUCCESS),
         Ok(AskPlan::Live(plan)) => {
             let LiveAskPlan {
@@ -218,16 +247,6 @@ fn run_ask_command(args: AskArgs) -> ExitCode {
                 prepared,
                 approved_data_class,
             } = *plan;
-            let runtime = match tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            {
-                Ok(runtime) => runtime,
-                Err(error) => {
-                    eprintln!("failed to initialize bounded async transport runtime: {error}");
-                    return ExitCode::FAILURE;
-                }
-            };
             let completed = runtime.block_on(async {
                 prepared
                     .dispatch(async {
@@ -235,9 +254,24 @@ fn run_ask_command(args: AskArgs) -> ExitCode {
                     })
                     .await
             });
-            let report = live_report(preview, sizes, limits, completed, &approved_data_class);
-            let exit = ExitCode::from(operational_exit_code(report.status));
-            print_ask_report(&report, args.json, exit)
+            match completed {
+                Ok(completed) => {
+                    let report =
+                        live_report(preview, sizes, limits, completed, &approved_data_class);
+                    let exit = ExitCode::from(operational_exit_code(report.status));
+                    print_ask_report(&report, args.json, exit)
+                }
+                Err(failure) => {
+                    let exit = input_failure_exit_code(&failure);
+                    if args.json {
+                        let report = failure_report(AskMode::Live, limits, &failure);
+                        print_ask_report(&report, true, exit)
+                    } else {
+                        eprintln!("kriya ask: {failure}");
+                        exit
+                    }
+                }
+            }
         }
         Err(failure) => {
             let mode = if args.dry_run {
@@ -270,9 +304,13 @@ enum AskPlan {
     Live(Box<LiveAskPlan>),
 }
 
-fn prepare_ask(args: &AskArgs, limits: &ContextLimits) -> Result<AskPlan, AskFailure> {
+async fn prepare_ask(args: &AskArgs, limits: &ContextLimits) -> Result<AskPlan, AskFailure> {
     if args.dry_run && args.authorize_live {
         return Err(AskFailure::ConflictingModeFlags);
+    }
+
+    if args.provider == Some(ProviderArg::OpencodeGo) {
+        opencode_go_model(args)?;
     }
 
     let snapshot =
@@ -281,10 +319,23 @@ fn prepare_ask(args: &AskArgs, limits: &ContextLimits) -> Result<AskPlan, AskFai
     let preview = ContextPreview::from_snapshot(&snapshot);
 
     if args.dry_run {
+        if args.provider == Some(ProviderArg::OpencodeGo) {
+            bounded_provider_value(
+                args.max_output_tokens,
+                OPENCODE_GO_DEFAULT_MAX_OUTPUT_TOKENS,
+                OPENCODE_GO_MAX_OUTPUT_TOKENS,
+                "--max-output-tokens",
+            )?;
+        }
         let sizes = measure_request_sizes(
             &snapshot,
             args.model.as_deref(),
-            args.max_output_tokens.unwrap_or(2_048),
+            args.max_output_tokens
+                .unwrap_or(if args.provider == Some(ProviderArg::OpencodeGo) {
+                    OPENCODE_GO_DEFAULT_MAX_OUTPUT_TOKENS
+                } else {
+                    2_048
+                }),
             limits,
         )?;
         return Ok(AskPlan::Dry(Box::new(dry_run_report(
@@ -298,6 +349,29 @@ fn prepare_ask(args: &AskArgs, limits: &ContextLimits) -> Result<AskPlan, AskFai
         return Err(AskFailure::LiveAuthorizationRequired);
     }
 
+    let approved_data_class = args
+        .approved_data_class
+        .clone()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or(AskFailure::MissingProviderConfiguration {
+            setting: "--approved-data-class",
+        })?;
+
+    if args.provider == Some(ProviderArg::OpencodeGo) {
+        return prepare_opencode_go_ask(args, limits, &snapshot, preview, approved_data_class)
+            .await;
+    }
+
+    prepare_manual_ask(args, limits, &snapshot, preview, approved_data_class)
+}
+
+fn prepare_manual_ask(
+    args: &AskArgs,
+    limits: &ContextLimits,
+    snapshot: &crate::context::ContextSnapshot,
+    preview: ContextPreview,
+    approved_data_class: String,
+) -> Result<AskPlan, AskFailure> {
     let base_url = live_setting(
         args.provider_base_url.clone(),
         "KRIYA_OPENAI_BASE_URL",
@@ -308,10 +382,13 @@ fn prepare_ask(args: &AskArgs, limits: &ContextLimits) -> Result<AskPlan, AskFai
         "KRIYA_OPENAI_MODEL",
         "--model or KRIYA_OPENAI_MODEL",
     )?;
-    let api_key =
-        env::var(&args.api_key_env).map_err(|_| AskFailure::MissingProviderConfiguration {
-            setting: "API key environment variable",
-        })?;
+    let api_key_env = args
+        .api_key_env
+        .as_deref()
+        .unwrap_or("KRIYA_OPENAI_API_KEY");
+    let api_key = env::var(api_key_env).map_err(|_| AskFailure::MissingProviderConfiguration {
+        setting: "API key environment variable",
+    })?;
     let approved_max_input_tokens = required_live_value(
         args.approved_max_input_tokens,
         "--approved-max-input-tokens",
@@ -335,13 +412,6 @@ fn prepare_ask(args: &AskArgs, limits: &ContextLimits) -> Result<AskPlan, AskFai
     let timeout_ms = required_live_value(args.timeout_ms, "--timeout-ms")?;
     let connect_timeout_ms = required_live_value(args.connect_timeout_ms, "--connect-timeout-ms")?;
     let max_output_tokens = required_live_value(args.max_output_tokens, "--max-output-tokens")?;
-    let approved_data_class = args
-        .approved_data_class
-        .clone()
-        .filter(|value| !value.trim().is_empty())
-        .ok_or(AskFailure::MissingProviderConfiguration {
-            setting: "--approved-data-class",
-        })?;
 
     let config = OpenAiCompatibleConfig::new(
         &base_url,
@@ -363,7 +433,7 @@ fn prepare_ask(args: &AskArgs, limits: &ContextLimits) -> Result<AskPlan, AskFai
         max_cost_usd_micros,
     };
     let prepared = prepare_live_request(
-        &snapshot,
+        snapshot,
         config,
         &rates,
         authorization,
@@ -374,7 +444,7 @@ fn prepare_ask(args: &AskArgs, limits: &ContextLimits) -> Result<AskPlan, AskFai
     )?;
     let sizes = live_size_report(
         prepared.serialized_request(),
-        &snapshot,
+        snapshot,
         prepared.config().model(),
     );
 
@@ -385,6 +455,156 @@ fn prepare_ask(args: &AskArgs, limits: &ContextLimits) -> Result<AskPlan, AskFai
         prepared,
         approved_data_class,
     })))
+}
+
+async fn prepare_opencode_go_ask(
+    args: &AskArgs,
+    limits: &ContextLimits,
+    snapshot: &crate::context::ContextSnapshot,
+    preview: ContextPreview,
+    approved_data_class: String,
+) -> Result<AskPlan, AskFailure> {
+    let model = opencode_go_model(args)?;
+    let api_key = env::var(OPENCODE_GO_API_KEY_ENV).map_err(|_| {
+        AskFailure::MissingProviderConfiguration {
+            setting: OPENCODE_GO_API_KEY_ENV,
+        }
+    })?;
+    let max_cost_usd_micros =
+        required_live_value(args.max_cost_usd_micros, "--max-cost-usd-micros")?;
+    if max_cost_usd_micros != 0 {
+        return Err(AskFailure::Accounting(
+            AccountingError::NonZeroCostCeilingForZeroPricedRoute {
+                ceiling: max_cost_usd_micros,
+            },
+        ));
+    }
+    let timeout_ms = bounded_provider_value(
+        args.timeout_ms,
+        OPENCODE_GO_DEFAULT_TIMEOUT_MS,
+        OPENCODE_GO_MAX_TIMEOUT_MS,
+        "--timeout-ms",
+    )?;
+    let connect_timeout_ms = bounded_provider_value(
+        args.connect_timeout_ms,
+        OPENCODE_GO_DEFAULT_CONNECT_TIMEOUT_MS,
+        OPENCODE_GO_MAX_CONNECT_TIMEOUT_MS,
+        "--connect-timeout-ms",
+    )?;
+    let max_output_tokens = bounded_provider_value(
+        args.max_output_tokens,
+        OPENCODE_GO_DEFAULT_MAX_OUTPUT_TOKENS,
+        OPENCODE_GO_MAX_OUTPUT_TOKENS,
+        "--max-output-tokens",
+    )?;
+
+    let config = OpenAiCompatibleConfig::new(
+        OPENCODE_GO_BASE_URL,
+        model,
+        api_key,
+        Duration::from_millis(timeout_ms),
+        Duration::from_millis(connect_timeout_ms),
+        limits.max_response_bytes,
+    )?;
+    let qualification = fetch_current_zero_price_qualification().await?;
+    let prepared = prepare_zero_priced_live_request(
+        snapshot,
+        config,
+        qualification,
+        ZeroCostAuthorization {
+            max_output_tokens,
+            max_cost_usd_micros,
+        },
+        limits,
+    )?;
+    let sizes = live_size_report(
+        prepared.serialized_request(),
+        snapshot,
+        prepared.config().model(),
+    );
+
+    Ok(AskPlan::Live(Box::new(LiveAskPlan {
+        preview,
+        sizes,
+        limits: limits.clone(),
+        prepared,
+        approved_data_class,
+    })))
+}
+
+fn opencode_go_model(args: &AskArgs) -> Result<String, AskFailure> {
+    reject_provider_conflicts(args)?;
+    let model = args
+        .model
+        .clone()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or(AskFailure::MissingProviderConfiguration { setting: "--model" })?;
+    if model != OPENCODE_GO_MODEL {
+        return Err(AskFailure::UnsupportedProviderModel {
+            provider: OPENCODE_GO_PROVIDER,
+            model,
+        });
+    }
+    Ok(model)
+}
+
+fn reject_provider_conflicts(args: &AskArgs) -> Result<(), AskFailure> {
+    let mut conflicts = Vec::new();
+    if args.provider_base_url.is_some() {
+        conflicts.push("--provider-base-url");
+    }
+    if args.api_key_env.is_some() {
+        conflicts.push("--api-key-env");
+    }
+    if args.approved_max_input_tokens.is_some() {
+        conflicts.push("--approved-max-input-tokens");
+    }
+    if args.input_token_bound_policy.is_some() {
+        conflicts.push("--input-token-bound-policy");
+    }
+    if args.controlled_loopback_test {
+        conflicts.push("--controlled-loopback-test");
+    }
+    if args.input_price_usd_micros_per_million_tokens.is_some() {
+        conflicts.push("--input-price-usd-micros-per-million-tokens");
+    }
+    if args
+        .cached_input_price_usd_micros_per_million_tokens
+        .is_some()
+    {
+        conflicts.push("--cached-input-price-usd-micros-per-million-tokens");
+    }
+    if args.output_price_usd_micros_per_million_tokens.is_some() {
+        conflicts.push("--output-price-usd-micros-per-million-tokens");
+    }
+    if conflicts.is_empty() {
+        Ok(())
+    } else {
+        Err(AskFailure::ConflictingProviderConfiguration {
+            detail: format!(
+                "{} cannot be combined with `--provider opencode-go`; the qualified profile owns route, credential variable, pricing, and input-token policy",
+                conflicts.join(", ")
+            ),
+        })
+    }
+}
+
+fn bounded_provider_value(
+    value: Option<u64>,
+    default: u64,
+    maximum: u64,
+    setting: &'static str,
+) -> Result<u64, AskFailure> {
+    let actual = value.unwrap_or(default);
+    if actual > maximum {
+        Err(AskFailure::ProviderProfileLimitExceeded {
+            setting,
+            limit: maximum,
+            actual,
+        })
+    } else {
+        Ok(actual)
+    }
 }
 
 fn live_setting(
@@ -450,6 +670,10 @@ fn input_failure_exit_code(failure: &AskFailure) -> ExitCode {
         AskFailure::ConflictingModeFlags
         | AskFailure::LiveAuthorizationRequired
         | AskFailure::MissingProviderConfiguration { .. }
+        | AskFailure::ConflictingProviderConfiguration { .. }
+        | AskFailure::UnsupportedProviderModel { .. }
+        | AskFailure::ProviderProfileLimitExceeded { .. }
+        | AskFailure::OpenCodeGoQualification(_)
         | AskFailure::ProviderConfig(_)
         | AskFailure::Accounting(_)
         | AskFailure::SerializedRequestTooLarge { .. }

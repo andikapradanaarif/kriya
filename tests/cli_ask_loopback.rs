@@ -189,7 +189,8 @@ fn run_live(args: &[String]) -> Output {
         .env_remove("OPENAI_API_KEY")
         .env_remove("KRIYA_OPENAI_API_KEY")
         .env_remove("KRIYA_OPENAI_BASE_URL")
-        .env_remove("KRIYA_OPENAI_MODEL");
+        .env_remove("KRIYA_OPENAI_MODEL")
+        .env_remove("OPENCODE_GO_API_KEY");
     command.output().unwrap()
 }
 
