@@ -1,16 +1,18 @@
 # Kriya vision
 
-**Working vision · 2026-12-15 · working name**
+**Working vision · 2026-12-16 · working name**
 
-Kriya is an independent Rust coding-agent execution harness for one technical user who needs long-running software work completed correctly without paying for unnecessary tokens, waiting unnecessary time, or answering unnecessary interruptions.
+Kriya is an independent, research-informed coding-agent harness written in Rust. We are building it for a software engineer who moves between projects, works across sessions and needs to trust the result of a long-running task.
 
-The central research question is:
+The goal is to complete more correct, accepted work for the money, elapsed time and human attention spent. Count the time it takes to explain a decision again, recover from an interruption, review a patch and fix mistakes.
+
+For example, when an engineer returns to a task after the checkout has changed, Kriya should recover the original request, show which observations still apply and identify checks that need to run again. The engineer should be able to inspect the evidence and decide whether to accept the work.
+
+One research question guides how we design optional assistance.
 
 > Can a coding-agent harness learn the minimum necessary amount of intervention for each model and task while improving through verified personal experience?
 
-The product objective is to maximize correct, accepted work completed per unit of monetary cost, elapsed time, and human attention. A faster wrong patch is a loss. A cheaper patch that creates hidden rework is also a loss.
-
-Research guides engineering decisions, experiments test proposed improvements, and real user workflows determine whether those improvements are valuable.
+Research suggests approaches. Controlled experiments test their effects. Real engineering workflows show whether those effects justify the added complexity.
 
 ## Product direction
 
@@ -39,7 +41,7 @@ Measure these separately:
 - memory retrieval, admission, use, correction, revocation, counterexamples, and harm on unrelated tasks;
 - uncertainty, missing evidence, infrastructure failures, and negative results.
 
-A successful early experiment produces a reviewable change set, the evidence for it, outstanding risks and a usage report distinguishing known costs from unknown charges. Explicit session continuation follows in M2. It does not need feature parity with commercial agents.
+The first read-only goal is a useful answer grounded in files the engineer selected. The first coding goal is a reviewable change set with verification evidence, outstanding risks and a usage report that distinguishes known costs from unknown charges. Explicit session continuation follows in M2.
 
 ## Responsibilities
 
@@ -61,7 +63,9 @@ These boundaries prevent duplicate authoritative knowledge stores and keep priva
 
 ## Stop or reconsider conditions
 
-Continue only while the prototype can produce trustworthy comparisons at a sustainable cost. Reconsider the independent Rust implementation if equivalent controlled experiments can be run more cheaply in Crush without changing the estimand. Stop expanding Kriya if the execution boundary cannot be made trustworthy, evaluation cannot separate improvement from noise, ordinary work becomes materially worse without compensating benefit, or memory repeatedly creates more harm than value. In those cases preserve the findings and carry useful mechanisms back to Crush or Ganesh.
+Block execution whenever the harness cannot enforce its boundaries. Reconsider maintaining an independent Rust harness if its benefits for everyday work and evaluation no longer justify the cost compared with Crush.
+
+Evaluate optional features separately. If a comparison cannot distinguish improvement from noise at a sustainable cost, leave the feature unpromoted. Retire assistance that increases rework or causes repeated harm. Preserve negative findings and keep useful standalone workflows available.
 
 ## Review order
 

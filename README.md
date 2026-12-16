@@ -1,27 +1,16 @@
 # Kriya
 
-Kriya is an early Rust coding-agent execution-harness prototype for studying a narrow question:
+Kriya is an independent, research-informed coding-agent harness written in Rust. Its goal is to help software engineers complete work they can verify and accept, with less time spent repeating context, supervising routine steps and correcting mistakes.
 
-> Can a coding-agent harness learn the minimum necessary amount of intervention for each model and task while improving through verified personal experience?
-
-The product objective is to increase correct, accepted work per unit of money, elapsed time, and human attention. Kriya is not yet a working autonomous coding agent. The repository currently contains the M0 architecture/research foundation, the PR #2 **offline, simulated execution-kernel prototype**, and a PR #3 **read-only question-answering workflow over explicitly selected files**.
+**Available today** · Run `kriya ask --dry-run` with a question and [explicitly selected files](#read-only-context-preview) to review the file list, sizes and snapshot digest before sharing anything. Run [`kriya demo`](#existing-offline-demo) to inspect a simulated repair. Provider tests use synthetic responses on loopback. Hosted model calls and real code execution remain unavailable.
 
 ## Why a new harness
 
-Existing coding agents bundle many decisions into their prompts, tools, context management, verification, memory, and recovery behavior. That makes it difficult to tell which mechanism helped, which merely cost tokens, and which only helps a particular model. Kriya starts from a small execution kernel and treats discretionary assistance as an experiment that must justify itself under controlled comparison.
+When a model changes, the tools, reminders and context it needs may change too. Kriya is designed so each form of optional assistance can be tested and removed independently. Permissions, spending limits and required checks stay in force across model upgrades.
 
-The working principle is:
+Research informs the design. Controlled comparisons test whether a change helps. We judge usefulness by how much correct work engineers accept for the time, money and attention they spend, including review and rework.
 
-> Research guides engineering decisions, experiments validate behavioral improvements, and real user workflows determine whether those improvements are valuable.
-
-The design emphasizes:
-
-- explicit execution boundaries and user-controlled autonomy;
-- one authoritative operational history and a derived, reversible model-facing context;
-- independent verification instead of model claims of completion;
-- optional persistent memory rather than a mandatory memory subsystem;
-- evidence about cost, latency, acceptance, rework, and attention—not only benchmark pass rate;
-- retirement of interventions that stop providing measurable value.
+The [product vision](VISION.md) calls for reliable execution, independent verification and optional persistent memory. Engineers should be able to recover the original evidence even when the model changes what it keeps in working context. The [roadmap](docs/roadmap.md) describes how we plan to deliver and evaluate each capability.
 
 ## Ecosystem
 

@@ -1,6 +1,10 @@
 # Review gates and implementation roadmap
 
-**Current state** · The repository contains the M0 design foundation, the PR #2 offline prototype, and the PR #3 read-only assistant implementation. Implemented pieces include a scripted provider, serial controller, counting fake executor, original fixture, oracle controls, headless demo, explicit source-file context snapshots, deterministic dry-run previews, one bounded non-streaming OpenAI-compatible interaction, conditional pre-dispatch input-token bounds, cost ceilings, timeouts, cancellation and loopback provider tests. This does not close M1. There is no real executor, durable journal, isolated workspace, independent candidate execution, evaluation result, live-provider acceptance evidence, or release. Live model use remains unauthorized until the owner explicitly approves provider, model, data disclosure, limits and spending. Later milestones are proposals with explicit reconsideration points, not commitments. Crush remains the daily driver and comparator; Ganesh remains independently useful.
+Kriya is a research-informed software product. Each milestone should make an engineering task easier to complete or establish a specific reliability requirement for that task. Review usability, correctness and maintainability in every increment.
+
+**Current state** · M1 is in progress. The CLI can simulate a repair and preview explicitly selected context. PR #3 verified the provider workflow against synthetic loopback responses. Hosted model calls, isolated execution, durable sessions and independently verified patches remain unavailable. Crush remains the daily driver and comparator. Ganesh remains independent and optional.
+
+**Next goal** · Let an engineer ask a question about selected files and check the answer against the source. Qualify one provider and run the [first product acceptance exercise](#proposed-first-product-acceptance-exercise) with owner approval. Record whether the answer helped the engineer make a decision and how much correction it required.
 
 ## Milestone overview
 
@@ -134,7 +138,7 @@ These are provisional product-discovery targets. They do not establish statistic
 - **M6** permits one human-reviewed policy revision. Preserve rejected candidates and require rollback.
 - **M7** considers daily use, packaging, installation and additional providers only after repeated measured benefit.
 
-A failed memory experiment can stop M3 expansion while leaving a useful standalone harness. A weak affordable-model result should trigger a targeted interface comparison before adding a second discretionary system. Halt expansion if the evaluator cannot separate real improvement from noise at a sustainable budget.
+Use inconclusive or negative results to narrow the work. Pause adoption of an optional feature when the evaluator cannot distinguish improvement from noise at a sustainable cost. A failed memory comparison can stop M3 expansion while leaving a useful standalone harness. A weak affordable-model result should trigger a targeted interface comparison before adding more assistance.
 
 ## Optional EpocNote experiment after M2
 
