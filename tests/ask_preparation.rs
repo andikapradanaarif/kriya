@@ -56,13 +56,49 @@ fn authorization(max_output_tokens: u64, max_cost_usd_micros: u64) -> CostAuthor
 }
 
 #[test]
+fn prepared_operation_binds_route_cost_policy_and_hides_credentials_in_debug() {
+    let (_temp, snapshot) = make_snapshot();
+    let rate_card = rates();
+    let prepared = prepare_live_request(
+        &snapshot,
+        config("http://127.0.0.1:9/v1"),
+        &rate_card,
+        authorization(16, 1_000_000),
+        InputTokenBoundPolicy::SerializedRequestBytesV1,
+        Some(InputTokenBoundQualification::ControlledLoopbackTest),
+        &ContextLimits::default(),
+    )
+    .unwrap();
+
+    assert_eq!(
+        prepared.config().endpoint().as_str(),
+        "http://127.0.0.1:9/v1/chat/completions"
+    );
+    assert_eq!(prepared.config().model(), "loopback-model");
+    assert_eq!(
+        prepared.input_token_bound_qualification(),
+        Some(InputTokenBoundQualification::ControlledLoopbackTest)
+    );
+    assert_eq!(*prepared.cost_policy().rates(), rate_card);
+    assert_eq!(
+        prepared.cost_policy().reservation().output_token_ceiling,
+        16
+    );
+    assert!(!prepared.serialized_request().is_empty());
+
+    let debug = format!("{prepared:?}");
+    assert!(!debug.contains("dummy-key"));
+    assert!(!debug.contains("fn evidence()"));
+}
+
+#[test]
 fn authorization_is_the_single_source_for_serialized_and_reserved_output_limits() {
     for authorized_output in [16, 4_096] {
         let (_temp, snapshot) = make_snapshot();
         let rate_card = rates();
-        let (serialized, cost_policy) = prepare_live_request(
+        let prepared = prepare_live_request(
             &snapshot,
-            &config("http://127.0.0.1:9/v1"),
+            config("http://127.0.0.1:9/v1"),
             &rate_card,
             authorization(authorized_output, 1_000_000),
             InputTokenBoundPolicy::SerializedRequestBytesV1,
@@ -71,13 +107,13 @@ fn authorization_is_the_single_source_for_serialized_and_reserved_output_limits(
         )
         .unwrap();
 
-        let body: Value = serde_json::from_slice(serialized.bytes()).unwrap();
+        let body: Value = serde_json::from_slice(prepared.serialized_request().bytes()).unwrap();
         assert_eq!(body["max_completion_tokens"], authorized_output);
         assert_eq!(
-            cost_policy.reservation().output_token_ceiling,
+            prepared.cost_policy().reservation().output_token_ceiling,
             authorized_output
         );
-        assert_eq!(*cost_policy.rates(), rate_card);
+        assert_eq!(*prepared.cost_policy().rates(), rate_card);
     }
 }
 
@@ -86,7 +122,7 @@ fn zero_output_authorization_fails_before_a_request_is_returned() {
     let (_temp, snapshot) = make_snapshot();
     let result = prepare_live_request(
         &snapshot,
-        &config("http://127.0.0.1:9/v1"),
+        config("http://127.0.0.1:9/v1"),
         &rates(),
         authorization(0, 1_000_000),
         InputTokenBoundPolicy::SerializedRequestBytesV1,
@@ -105,9 +141,9 @@ fn zero_output_authorization_fails_before_a_request_is_returned() {
 #[test]
 fn spending_ceiling_is_compared_with_the_exact_calculated_reservation() {
     let (_temp, snapshot) = make_snapshot();
-    let (_, cost_policy) = prepare_live_request(
+    let prepared = prepare_live_request(
         &snapshot,
-        &config("http://127.0.0.1:9/v1"),
+        config("http://127.0.0.1:9/v1"),
         &rates(),
         authorization(16, 1_000_000),
         InputTokenBoundPolicy::SerializedRequestBytesV1,
@@ -115,13 +151,13 @@ fn spending_ceiling_is_compared_with_the_exact_calculated_reservation() {
         &ContextLimits::default(),
     )
     .unwrap();
-    let exact_reservation = cost_policy.reservation().total_cost_usd_micros;
+    let exact_reservation = prepared.cost_policy().reservation().total_cost_usd_micros;
     assert!(exact_reservation > 0);
 
     let (_temp, snapshot) = make_snapshot();
     let exact = prepare_live_request(
         &snapshot,
-        &config("http://127.0.0.1:9/v1"),
+        config("http://127.0.0.1:9/v1"),
         &rates(),
         authorization(16, exact_reservation),
         InputTokenBoundPolicy::SerializedRequestBytesV1,
@@ -133,7 +169,7 @@ fn spending_ceiling_is_compared_with_the_exact_calculated_reservation() {
     let (_temp, snapshot) = make_snapshot();
     let below = prepare_live_request(
         &snapshot,
-        &config("http://127.0.0.1:9/v1"),
+        config("http://127.0.0.1:9/v1"),
         &rates(),
         authorization(16, exact_reservation - 1),
         InputTokenBoundPolicy::SerializedRequestBytesV1,
@@ -153,7 +189,7 @@ fn unqualified_external_route_cannot_use_serialized_bytes_as_live_token_bound() 
     let (_temp, snapshot) = make_snapshot();
     let result = prepare_live_request(
         &snapshot,
-        &config("https://example.com/v1"),
+        config("https://example.com/v1"),
         &rates(),
         authorization(16, 2_000),
         InputTokenBoundPolicy::SerializedRequestBytesV1,
@@ -182,7 +218,7 @@ fn external_route_rejects_serialized_bytes_even_with_test_claims_or_larger_autho
         authorized.approved_max_input_tokens = u64::MAX;
         let result = prepare_live_request(
             &snapshot,
-            &config("https://example.com/v1"),
+            config("https://example.com/v1"),
             &rates(),
             authorized,
             InputTokenBoundPolicy::SerializedRequestBytesV1,
@@ -202,7 +238,7 @@ fn loopback_route_requires_explicit_controlled_test_qualification() {
     let (_temp, snapshot) = make_snapshot();
     let result = prepare_live_request(
         &snapshot,
-        &config("http://127.0.0.1:9/v1"),
+        config("http://127.0.0.1:9/v1"),
         &rates(),
         authorization(16, 2_000),
         InputTokenBoundPolicy::SerializedRequestBytesV1,

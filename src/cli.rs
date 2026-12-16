@@ -11,7 +11,7 @@ use crate::context::{
 use crate::controller::TerminalStatus;
 use crate::demo::{run_demo, DemoReport};
 use crate::executor::ExitStatus;
-use crate::openai::{invoke_openai_chat_completion, OpenAiCompatibleConfig};
+use crate::openai::OpenAiCompatibleConfig;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::env;
 use std::fmt::Write as _;
@@ -215,9 +215,7 @@ fn run_ask_command(args: AskArgs) -> ExitCode {
                 preview,
                 sizes,
                 limits,
-                config,
-                cost_policy,
-                serialized,
+                prepared,
                 approved_data_class,
             } = *plan;
             let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -230,21 +228,14 @@ fn run_ask_command(args: AskArgs) -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            let exchange = runtime.block_on(async {
-                invoke_openai_chat_completion(&config, serialized, async {
-                    let _ = tokio::signal::ctrl_c().await;
-                })
-                .await
+            let completed = runtime.block_on(async {
+                prepared
+                    .dispatch(async {
+                        let _ = tokio::signal::ctrl_c().await;
+                    })
+                    .await
             });
-            let report = live_report(
-                preview,
-                sizes,
-                limits,
-                &config,
-                cost_policy,
-                exchange,
-                &approved_data_class,
-            );
+            let report = live_report(preview, sizes, limits, completed, &approved_data_class);
             let exit = ExitCode::from(operational_exit_code(report.status));
             print_ask_report(&report, args.json, exit)
         }
@@ -270,9 +261,7 @@ struct LiveAskPlan {
     preview: ContextPreview,
     sizes: crate::ask::AskSizeReport,
     limits: ContextLimits,
-    config: OpenAiCompatibleConfig,
-    cost_policy: crate::ask::LiveCostPolicy,
-    serialized: crate::openai::SerializedChatCompletionRequest,
+    prepared: crate::ask::PreparedLiveRequest,
     approved_data_class: String,
 }
 
@@ -373,9 +362,9 @@ fn prepare_ask(args: &AskArgs, limits: &ContextLimits) -> Result<AskPlan, AskFai
         max_output_tokens,
         max_cost_usd_micros,
     };
-    let (serialized, cost_policy) = prepare_live_request(
+    let prepared = prepare_live_request(
         &snapshot,
-        &config,
+        config,
         &rates,
         authorization,
         input_bound_policy,
@@ -383,15 +372,17 @@ fn prepare_ask(args: &AskArgs, limits: &ContextLimits) -> Result<AskPlan, AskFai
             .then_some(InputTokenBoundQualification::ControlledLoopbackTest),
         limits,
     )?;
-    let sizes = live_size_report(&serialized, &snapshot, config.model());
+    let sizes = live_size_report(
+        prepared.serialized_request(),
+        &snapshot,
+        prepared.config().model(),
+    );
 
     Ok(AskPlan::Live(Box::new(LiveAskPlan {
         preview,
         sizes,
         limits: limits.clone(),
-        config,
-        cost_policy,
-        serialized,
+        prepared,
         approved_data_class,
     })))
 }

@@ -377,11 +377,10 @@ pub struct ProviderExchange {
 
 /// Dispatch exactly one serialized request. Redirects and retries are disabled.
 /// Dropping the in-flight future on cancellation is the transport cancellation
-/// mechanism; no second request is started afterwards.
-/// Dispatch one already prepared request with the configuration used to prepare it.
-/// This is the low-level transport primitive; admission, reservation and route
-/// qualification are enforced by `prepare_live_request`, not repeated here.
-pub async fn invoke_openai_chat_completion(
+/// mechanism; no second request is started afterwards. This crate-internal
+/// transport primitive is reachable publicly only through an owned prepared
+/// operation, which binds the approved configuration to the serialized bytes.
+pub(crate) async fn invoke_openai_chat_completion(
     config: &OpenAiCompatibleConfig,
     request: SerializedChatCompletionRequest,
     cancellation: impl Future<Output = ()>,

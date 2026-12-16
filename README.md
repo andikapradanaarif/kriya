@@ -260,7 +260,7 @@ A response with `finish_reason: "length"` is reported as truncated rather than a
 
 Kriya distinguishes mechanical verification, offline development evidence, A/A calibration, controlled A/B evidence, held-out validation, production dogfooding, and causal claims. Passing implementation tests does not prove that a behavioral feature improves outcomes. A discretionary policy must be independently enableable, disableable, versioned, measured, reversible, and eligible for retirement.
 
-The owner can now exercise a small read-only coding-assistance alpha over explicitly selected files with an owner-approved exact model, bounded requests, explicit cost controls under the documented input-bound policy, sanitized errors, and no shell execution or workspace mutation. Live model use still requires separate approval of provider, model, data disclosure, and spending. Owner acceptance with a real authorized model remains necessary before calling the workflow useful in practice.
+The owner can now exercise offline deterministic context previews and the controlled synthetic loopback assistant workflow over explicitly selected files. These modes establish exact source selection, bounded request construction, provider-protocol behavior, resource accounting, sanitized errors, and the absence of shell execution or workspace mutation. Externally hosted model use remains blocked until the provider-qualification work package establishes a defensible accounting strategy and the owner separately approves the provider, model, data disclosure, and spending. Owner acceptance with a real authorized model remains necessary before calling the workflow useful in practice.
 
 ## Licensing and provenance
 

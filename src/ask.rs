@@ -6,14 +6,15 @@ use crate::accounting::{
 };
 use crate::context::{ContextError, ContextLimits, ContextPreview, ContextSnapshot};
 use crate::openai::{
-    serialize_chat_completion_request, AskProviderOutcome, OpenAiCompatibleConfig,
-    ProviderExchange, ProviderExchangeMetadata, SerializedChatCompletionRequest,
-    OPENAI_CHAT_COMPLETIONS_DIALECT,
+    invoke_openai_chat_completion, serialize_chat_completion_request, AskProviderOutcome,
+    OpenAiCompatibleConfig, ProviderExchange, ProviderExchangeMetadata,
+    SerializedChatCompletionRequest, OPENAI_CHAT_COMPLETIONS_DIALECT,
 };
 use serde::Serialize;
 use std::error::Error;
 use std::fmt;
 use std::fmt::Write as _;
+use std::future::Future;
 
 pub const ASK_SCHEMA_VERSION: &str = "kriya.ask.v1";
 
@@ -291,7 +292,114 @@ pub struct AskReport {
     pub error: Option<AskErrorReport>,
 }
 
-/// Prepare one authorized live request and its coupled cost policy.
+/// One admitted provider operation whose configuration, serialized bytes and
+/// cost policy remain bound together. Fields are private so public callers
+/// cannot replace the approved route or reuse the operation after dispatch.
+///
+/// The replacement-configuration transport pattern is intentionally unavailable
+/// to external consumers:
+///
+/// ```compile_fail
+/// use kriya::ask::PreparedLiveRequest;
+/// use kriya::openai::OpenAiCompatibleConfig;
+///
+/// async fn replace_route(
+///     prepared: PreparedLiveRequest,
+///     replacement: OpenAiCompatibleConfig,
+/// ) {
+///     prepared
+///         .dispatch(replacement, std::future::pending())
+///         .await;
+/// }
+/// ```
+pub struct PreparedLiveRequest {
+    config: OpenAiCompatibleConfig,
+    serialized: SerializedChatCompletionRequest,
+    cost_policy: LiveCostPolicy,
+    input_bound_qualification: Option<InputTokenBoundQualification>,
+}
+
+impl fmt::Debug for PreparedLiveRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PreparedLiveRequest")
+            .field("endpoint", self.config.endpoint())
+            .field("model", &self.config.model())
+            .field("request_bytes", &self.serialized.len())
+            .field("input_bound_qualification", &self.input_bound_qualification)
+            .field(
+                "reservation_total_usd_micros",
+                &self.cost_policy.reservation.total_cost_usd_micros,
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+impl PreparedLiveRequest {
+    pub fn config(&self) -> &OpenAiCompatibleConfig {
+        &self.config
+    }
+
+    pub fn serialized_request(&self) -> &SerializedChatCompletionRequest {
+        &self.serialized
+    }
+
+    pub fn cost_policy(&self) -> &LiveCostPolicy {
+        &self.cost_policy
+    }
+
+    pub fn input_token_bound_qualification(&self) -> Option<InputTokenBoundQualification> {
+        self.input_bound_qualification
+    }
+
+    /// Dispatch this admitted operation exactly once. Consumption prevents
+    /// accidental duplicate application-level dispatch and keeps the provider
+    /// exchange paired with the same configuration and cost policy.
+    pub async fn dispatch(self, cancellation: impl Future<Output = ()>) -> CompletedLiveRequest {
+        let Self {
+            config,
+            serialized,
+            cost_policy,
+            input_bound_qualification,
+        } = self;
+        let exchange = invoke_openai_chat_completion(&config, serialized, cancellation).await;
+        CompletedLiveRequest {
+            config,
+            cost_policy,
+            input_bound_qualification,
+            exchange,
+        }
+    }
+}
+
+/// The provider exchange produced by the exact operation established during
+/// admission. It is intentionally not independently constructible.
+pub struct CompletedLiveRequest {
+    config: OpenAiCompatibleConfig,
+    cost_policy: LiveCostPolicy,
+    input_bound_qualification: Option<InputTokenBoundQualification>,
+    exchange: ProviderExchange,
+}
+
+impl CompletedLiveRequest {
+    pub fn config(&self) -> &OpenAiCompatibleConfig {
+        &self.config
+    }
+
+    pub fn cost_policy(&self) -> &LiveCostPolicy {
+        &self.cost_policy
+    }
+
+    pub fn input_token_bound_qualification(&self) -> Option<InputTokenBoundQualification> {
+        self.input_bound_qualification
+    }
+
+    pub fn exchange(&self) -> &ProviderExchange {
+        &self.exchange
+    }
+}
+
+/// Prepare one authorized live request and bind its route configuration,
+/// serialized bytes and coupled cost policy into one dispatchable operation.
 ///
 /// The authorized output-token ceiling is the single source for the serialized
 /// `max_completion_tokens` field and reservation. Input-bound qualification is
@@ -299,13 +407,13 @@ pub struct AskReport {
 /// policy is currently admitted only for explicit controlled loopback tests.
 pub fn prepare_live_request(
     snapshot: &ContextSnapshot,
-    config: &OpenAiCompatibleConfig,
+    config: OpenAiCompatibleConfig,
     rates: &RateCard,
     authorization: CostAuthorization,
     input_bound_policy: InputTokenBoundPolicy,
     input_bound_qualification: Option<InputTokenBoundQualification>,
     limits: &ContextLimits,
-) -> Result<(SerializedChatCompletionRequest, LiveCostPolicy), AskFailure> {
+) -> Result<PreparedLiveRequest, AskFailure> {
     let serialized = serialize_chat_completion_request(
         snapshot,
         config.model(),
@@ -350,13 +458,15 @@ pub fn prepare_live_request(
         });
     }
     let reservation = reserve_request_cost(authorization, input_upper_bound, rates)?;
-    Ok((
+    Ok(PreparedLiveRequest {
+        config,
         serialized,
-        LiveCostPolicy {
+        cost_policy: LiveCostPolicy {
             rates: rates.clone(),
             reservation,
         },
-    ))
+        input_bound_qualification,
+    })
 }
 
 pub fn measure_request_sizes(
@@ -476,11 +586,15 @@ pub fn live_report(
     preview: ContextPreview,
     sizes: AskSizeReport,
     limits: ContextLimits,
-    config: &OpenAiCompatibleConfig,
-    cost_policy: LiveCostPolicy,
-    exchange: ProviderExchange,
+    completed: CompletedLiveRequest,
     approved_data_class: &str,
 ) -> AskReport {
+    let CompletedLiveRequest {
+        config,
+        cost_policy,
+        exchange,
+        ..
+    } = completed;
     let LiveCostPolicy { rates, reservation } = cost_policy;
     let max_output_tokens = reservation.output_token_ceiling;
     let assessment = cost_assessment_for_exchange(&exchange, &rates, &reservation);
@@ -489,7 +603,7 @@ pub fn live_report(
     let outcome = exchange.outcome;
     let provider = ProviderReport::new(
         &exchange.metadata,
-        config,
+        &config,
         approved_data_class,
         max_output_tokens,
     );
