@@ -1620,6 +1620,7 @@ mod tests {
         assert_eq!(report.input_price_usd_micros_per_million_tokens, 0);
         assert_eq!(report.output_price_usd_micros_per_million_tokens, 0);
         assert_eq!(report.documented_data_retention_days, 30);
+        assert_eq!(report.documentation_observed_on, "2026-12-16");
         assert!(report.pricing_guarantee.contains("not a transactional"));
     }
     fn zero_cost_policy() -> (tempfile::TempDir, PreparedLiveRequest) {
