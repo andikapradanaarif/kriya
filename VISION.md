@@ -10,7 +10,7 @@ The central research question is:
 
 The product objective is to maximize correct, accepted work completed per unit of monetary cost, elapsed time, and human attention. A faster wrong patch is a loss. A cheaper patch that creates hidden rework is also a loss.
 
-The working principle is: research guides engineering decisions, experiments validate behavioral improvements, and real user workflows determine whether those improvements are valuable.
+Research guides engineering decisions, experiments test proposed improvements, and real user workflows determine whether those improvements are valuable.
 
 ## Product direction
 
@@ -19,6 +19,14 @@ Kriya should support independent model selection, affordable and frontier models
 The model controls strategy and attention inside a bounded task envelope. The user retains authority over product intent, significant scope changes, destructive or irreversible actions, important architectural decisions, publication, and spending. Enforcement must not depend on model goodwill or capability.
 
 Start with observation and zero discretionary interventions. Observation records behavior without changing execution. Interventions are optional assistance: test each against no assistance and retain it only where controlled evidence supports it. Version, measure and retire each independently. Required human approvals and runtime constraints are enforcement, not interventions; they apply even to the most capable model.
+
+## Design for intelligence abundance
+
+Models may soon reason better at lower cost and handle much larger inputs. Design Kriya so a model upgrade can simplify the harness while preserving the user's accumulated experience. Keep strategy and attention under model control within the same permissions, budgets and verification obligations.
+
+Distinguish **capacity** (what fits), **utilization** (what the model uses) and **correctness** (what still applies). A larger window can hold both a superseded decision and its replacement. The agent should be able to identify which governs the current checkout, inspect the evidence and explain a conflict.
+
+Within the user's retention and sharing rules, keep original observations recoverable and link derived lessons to their sources, dates and scope. A replacement model should be able to revisit the evidence without inheriting its predecessor's conclusions. Test whether that reduces repeated mistakes, rework and explanations the user has to give again. These are [open research questions](docs/research.md#questions-for-model-upgrades).
 
 ## Success criteria
 

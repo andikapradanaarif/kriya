@@ -1,16 +1,30 @@
+use crate::accounting::{
+    CostAuthorization, InputTokenBoundPolicy, InputTokenBoundQualification, RateCard,
+};
+use crate::ask::{
+    dry_run_report, failure_report, live_report, live_size_report, measure_request_sizes,
+    operational_exit_code, prepare_live_request, render_ask_human, AskFailure, AskMode, AskReport,
+};
+use crate::context::{
+    build_context_snapshot, validate_snapshot_identity, ContextLimits, ContextPreview,
+};
 use crate::controller::TerminalStatus;
 use crate::demo::{run_demo, DemoReport};
 use crate::executor::ExitStatus;
-use clap::{Args, Parser, Subcommand};
+use crate::openai::OpenAiCompatibleConfig;
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use std::env;
 use std::fmt::Write as _;
+use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
 #[derive(Debug, Parser)]
 #[command(
     name = "kriya",
     version,
-    about = "Kriya offline execution-kernel prototype",
-    long_about = "Kriya is an early Rust execution-harness prototype. The only implemented command is a deterministic offline simulation; it does not call a model, execute host commands, or verify a real candidate."
+    about = "Kriya execution-harness prototype",
+    long_about = "Kriya is an early Rust execution-harness prototype. The demo does not call a model, execute host commands, or verify a real candidate. The ask command provides a bounded read-only assistance workflow over explicitly selected files."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -21,6 +35,24 @@ struct Cli {
 enum Commands {
     /// Run the deterministic offline controller demonstration.
     Demo(DemoArgs),
+    /// Ask one read-only coding question over explicitly selected files.
+    Ask(Box<AskArgs>),
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum InputTokenBoundPolicyArg {
+    /// Use the exact serialized JSON request byte count as a conservative input-token upper bound.
+    SerializedRequestBytesV1,
+}
+
+impl From<InputTokenBoundPolicyArg> for InputTokenBoundPolicy {
+    fn from(policy: InputTokenBoundPolicyArg) -> Self {
+        match policy {
+            InputTokenBoundPolicyArg::SerializedRequestBytesV1 => {
+                InputTokenBoundPolicy::SerializedRequestBytesV1
+            }
+        }
+    }
 }
 
 #[derive(Debug, Args)]
@@ -30,10 +62,125 @@ struct DemoArgs {
     json: bool,
 }
 
+#[derive(Debug, Args)]
+struct AskArgs {
+    /// Coding question to answer.
+    #[arg(long)]
+    question: String,
+
+    /// Explicit source file to disclose; repeat for each file.
+    #[arg(long = "file", required = true)]
+    files: Vec<PathBuf>,
+
+    /// Approved workspace root. Relative selections stay below this directory.
+    #[arg(long, default_value = ".")]
+    workspace_root: PathBuf,
+
+    /// Preview the captured context without provider configuration or network access.
+    #[arg(long)]
+    dry_run: bool,
+
+    /// Emit stable machine-readable JSON instead of human-readable text.
+    #[arg(long)]
+    json: bool,
+
+    /// Require the captured context snapshot to match a lowercase SHA-256 digest.
+    #[arg(long)]
+    expect_snapshot: Option<String>,
+
+    /// Explicitly authorize one live provider request with the supplied limits.
+    #[arg(long)]
+    authorize_live: bool,
+
+    /// Owner-approved data class for the selected files, required for live use.
+    #[arg(long)]
+    approved_data_class: Option<String>,
+
+    /// OpenAI-compatible base URL whose path precedes /chat/completions.
+    /// If omitted in live mode, KRIYA_OPENAI_BASE_URL is inspected.
+    #[arg(long)]
+    provider_base_url: Option<String>,
+
+    /// Explicit model identifier. In live mode KRIYA_OPENAI_MODEL is inspected if omitted.
+    #[arg(long)]
+    model: Option<String>,
+
+    /// Name of the environment variable containing the API key.
+    #[arg(long, default_value = "KRIYA_OPENAI_API_KEY")]
+    api_key_env: String,
+
+    /// Total monotonic request deadline in milliseconds; required for live use.
+    #[arg(long)]
+    timeout_ms: Option<u64>,
+
+    /// Connection timeout in milliseconds; required for live use.
+    #[arg(long)]
+    connect_timeout_ms: Option<u64>,
+
+    /// Maximum completion tokens requested from the provider; required for live use.
+    #[arg(long)]
+    max_output_tokens: Option<u64>,
+
+    /// Owner-approved upper bound for input tokens on this model and route.
+    #[arg(long)]
+    approved_max_input_tokens: Option<u64>,
+
+    /// Owner-attested policy used to establish a pre-dispatch input-token upper bound.
+    /// serialized-request-bytes-v1 uses exact serialized request bytes and is admitted only for controlled loopback tests.
+    #[arg(long, value_enum)]
+    input_token_bound_policy: Option<InputTokenBoundPolicyArg>,
+
+    /// Explicitly admit the serialized-byte input bound for a controlled synthetic loopback provider test.
+    /// This is not a provider qualification override and is rejected for non-loopback routes.
+    #[arg(long)]
+    controlled_loopback_test: bool,
+
+    /// Maximum authorized spend in integer micro-USD.
+    #[arg(long)]
+    max_cost_usd_micros: Option<u64>,
+
+    /// Input price in integer micro-USD per one million tokens.
+    #[arg(long)]
+    input_price_usd_micros_per_million_tokens: Option<u64>,
+
+    /// Cached-input price in integer micro-USD per one million tokens.
+    #[arg(long)]
+    cached_input_price_usd_micros_per_million_tokens: Option<u64>,
+
+    /// Output price in integer micro-USD per one million tokens.
+    #[arg(long)]
+    output_price_usd_micros_per_million_tokens: Option<u64>,
+
+    /// Override the maximum number of explicitly selected files.
+    #[arg(long)]
+    max_files: Option<usize>,
+
+    /// Override the maximum bytes admitted per file.
+    #[arg(long)]
+    max_file_bytes: Option<u64>,
+
+    /// Override the maximum aggregate source bytes.
+    #[arg(long)]
+    max_aggregate_source_bytes: Option<u64>,
+
+    /// Override the maximum question bytes.
+    #[arg(long)]
+    max_question_bytes: Option<usize>,
+
+    /// Override the maximum serialized provider request bytes.
+    #[arg(long)]
+    max_serialized_request_bytes: Option<usize>,
+
+    /// Override the maximum provider response bytes.
+    #[arg(long)]
+    max_response_bytes: Option<usize>,
+}
+
 pub fn run() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
         Commands::Demo(args) => run_demo_command(args),
+        Commands::Ask(args) => run_ask_command(*args),
     }
 }
 
@@ -56,6 +203,259 @@ fn run_demo_command(args: DemoArgs) -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+fn run_ask_command(args: AskArgs) -> ExitCode {
+    let limits = context_limits(&args);
+    match prepare_ask(&args, &limits) {
+        Ok(AskPlan::Dry(report)) => print_ask_report(&report, args.json, ExitCode::SUCCESS),
+        Ok(AskPlan::Live(plan)) => {
+            let LiveAskPlan {
+                preview,
+                sizes,
+                limits,
+                prepared,
+                approved_data_class,
+            } = *plan;
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(error) => {
+                    eprintln!("failed to initialize bounded async transport runtime: {error}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let completed = runtime.block_on(async {
+                prepared
+                    .dispatch(async {
+                        let _ = tokio::signal::ctrl_c().await;
+                    })
+                    .await
+            });
+            let report = live_report(preview, sizes, limits, completed, &approved_data_class);
+            let exit = ExitCode::from(operational_exit_code(report.status));
+            print_ask_report(&report, args.json, exit)
+        }
+        Err(failure) => {
+            let mode = if args.dry_run {
+                AskMode::DryRun
+            } else {
+                AskMode::Live
+            };
+            let exit = input_failure_exit_code(&failure);
+            if args.json {
+                let report = failure_report(mode, limits, &failure);
+                print_ask_report(&report, true, exit)
+            } else {
+                eprintln!("kriya ask: {failure}");
+                exit
+            }
+        }
+    }
+}
+
+struct LiveAskPlan {
+    preview: ContextPreview,
+    sizes: crate::ask::AskSizeReport,
+    limits: ContextLimits,
+    prepared: crate::ask::PreparedLiveRequest,
+    approved_data_class: String,
+}
+
+enum AskPlan {
+    Dry(Box<AskReport>),
+    Live(Box<LiveAskPlan>),
+}
+
+fn prepare_ask(args: &AskArgs, limits: &ContextLimits) -> Result<AskPlan, AskFailure> {
+    if args.dry_run && args.authorize_live {
+        return Err(AskFailure::ConflictingModeFlags);
+    }
+
+    let snapshot =
+        build_context_snapshot(&args.workspace_root, &args.files, &args.question, limits)?;
+    validate_snapshot_identity(&snapshot, args.expect_snapshot.as_deref())?;
+    let preview = ContextPreview::from_snapshot(&snapshot);
+
+    if args.dry_run {
+        let sizes = measure_request_sizes(
+            &snapshot,
+            args.model.as_deref(),
+            args.max_output_tokens.unwrap_or(2_048),
+            limits,
+        )?;
+        return Ok(AskPlan::Dry(Box::new(dry_run_report(
+            preview,
+            sizes,
+            limits.clone(),
+        ))));
+    }
+
+    if !args.authorize_live {
+        return Err(AskFailure::LiveAuthorizationRequired);
+    }
+
+    let base_url = live_setting(
+        args.provider_base_url.clone(),
+        "KRIYA_OPENAI_BASE_URL",
+        "--provider-base-url or KRIYA_OPENAI_BASE_URL",
+    )?;
+    let model = live_setting(
+        args.model.clone(),
+        "KRIYA_OPENAI_MODEL",
+        "--model or KRIYA_OPENAI_MODEL",
+    )?;
+    let api_key =
+        env::var(&args.api_key_env).map_err(|_| AskFailure::MissingProviderConfiguration {
+            setting: "API key environment variable",
+        })?;
+    let approved_max_input_tokens = required_live_value(
+        args.approved_max_input_tokens,
+        "--approved-max-input-tokens",
+    )?;
+    let input_bound_policy = args
+        .input_token_bound_policy
+        .map(InputTokenBoundPolicy::from)
+        .ok_or(AskFailure::MissingProviderConfiguration {
+            setting: "--input-token-bound-policy",
+        })?;
+    let max_cost_usd_micros =
+        required_live_value(args.max_cost_usd_micros, "--max-cost-usd-micros")?;
+    let input_price = required_live_value(
+        args.input_price_usd_micros_per_million_tokens,
+        "--input-price-usd-micros-per-million-tokens",
+    )?;
+    let output_price = required_live_value(
+        args.output_price_usd_micros_per_million_tokens,
+        "--output-price-usd-micros-per-million-tokens",
+    )?;
+    let timeout_ms = required_live_value(args.timeout_ms, "--timeout-ms")?;
+    let connect_timeout_ms = required_live_value(args.connect_timeout_ms, "--connect-timeout-ms")?;
+    let max_output_tokens = required_live_value(args.max_output_tokens, "--max-output-tokens")?;
+    let approved_data_class = args
+        .approved_data_class
+        .clone()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or(AskFailure::MissingProviderConfiguration {
+            setting: "--approved-data-class",
+        })?;
+
+    let config = OpenAiCompatibleConfig::new(
+        &base_url,
+        model,
+        api_key,
+        Duration::from_millis(timeout_ms),
+        Duration::from_millis(connect_timeout_ms),
+        limits.max_response_bytes,
+    )?;
+    let rates = RateCard {
+        input_usd_micros_per_million_tokens: input_price,
+        cached_input_usd_micros_per_million_tokens: args
+            .cached_input_price_usd_micros_per_million_tokens,
+        output_usd_micros_per_million_tokens: output_price,
+    };
+    let authorization = CostAuthorization {
+        approved_max_input_tokens,
+        max_output_tokens,
+        max_cost_usd_micros,
+    };
+    let prepared = prepare_live_request(
+        &snapshot,
+        config,
+        &rates,
+        authorization,
+        input_bound_policy,
+        args.controlled_loopback_test
+            .then_some(InputTokenBoundQualification::ControlledLoopbackTest),
+        limits,
+    )?;
+    let sizes = live_size_report(
+        prepared.serialized_request(),
+        &snapshot,
+        prepared.config().model(),
+    );
+
+    Ok(AskPlan::Live(Box::new(LiveAskPlan {
+        preview,
+        sizes,
+        limits: limits.clone(),
+        prepared,
+        approved_data_class,
+    })))
+}
+
+fn live_setting(
+    argument: Option<String>,
+    environment_name: &'static str,
+    setting: &'static str,
+) -> Result<String, AskFailure> {
+    argument
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            env::var(environment_name)
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+        })
+        .ok_or(AskFailure::MissingProviderConfiguration { setting })
+}
+
+fn required_live_value(value: Option<u64>, setting: &'static str) -> Result<u64, AskFailure> {
+    value.ok_or(AskFailure::MissingProviderConfiguration { setting })
+}
+
+fn context_limits(args: &AskArgs) -> ContextLimits {
+    let mut limits = ContextLimits::default();
+    if let Some(value) = args.max_files {
+        limits.max_files = value;
+    }
+    if let Some(value) = args.max_file_bytes {
+        limits.max_file_bytes = value;
+    }
+    if let Some(value) = args.max_aggregate_source_bytes {
+        limits.max_aggregate_source_bytes = value;
+    }
+    if let Some(value) = args.max_question_bytes {
+        limits.max_question_bytes = value;
+    }
+    if let Some(value) = args.max_serialized_request_bytes {
+        limits.max_serialized_request_bytes = value;
+    }
+    if let Some(value) = args.max_response_bytes {
+        limits.max_response_bytes = value;
+    }
+    limits
+}
+
+fn print_ask_report(report: &AskReport, json: bool, exit: ExitCode) -> ExitCode {
+    if json {
+        match serde_json::to_string_pretty(report) {
+            Ok(serialized) => println!("{serialized}"),
+            Err(error) => {
+                eprintln!("failed to serialize ask report: {error}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        print!("{}", render_ask_human(report));
+    }
+    exit
+}
+
+fn input_failure_exit_code(failure: &AskFailure) -> ExitCode {
+    match failure {
+        AskFailure::Context(_) => ExitCode::from(3),
+        AskFailure::ConflictingModeFlags
+        | AskFailure::LiveAuthorizationRequired
+        | AskFailure::MissingProviderConfiguration { .. }
+        | AskFailure::ProviderConfig(_)
+        | AskFailure::Accounting(_)
+        | AskFailure::SerializedRequestTooLarge { .. }
+        | AskFailure::InputTokenCeilingBelowComputedBound { .. }
+        | AskFailure::InputTokenBoundUnavailable { .. } => ExitCode::from(4),
+        AskFailure::RequestSerialization { .. } => ExitCode::FAILURE,
     }
 }
 

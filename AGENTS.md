@@ -4,7 +4,7 @@
 
 Kriya is an independent Rust coding-agent execution-harness experiment. Its central question is whether a harness can learn the minimum necessary intervention for each model and task while improving through verified personal experience.
 
-The repository contains the M0 design foundation plus a PR #2 offline Rust prototype. The only implemented executable behavior is the deterministic `kriya demo` controller simulation. There is no working coding agent, live model integration, real executor, durable journal, Ganesh client, EpocNote integration, benchmark result, or release. Do not describe proposals as implemented behavior.
+The repository contains the M0 design foundation, the PR #2 offline Rust prototype, and a PR #3 read-only question workflow. Implemented executable behavior is limited to the deterministic `kriya demo` controller simulation and `kriya ask` over explicitly selected files. The ask workflow has one controlled-loopback-tested, non-streaming OpenAI-compatible provider adapter with explicit authorization, a test-only serialized-byte input-token upper-bound policy, cost ceilings, timeouts and cancellation. Externally hosted live use is blocked until provider-specific accounting is qualified. There is still no autonomous coding agent, real executor, durable journal, Ganesh client, EpocNote integration, benchmark result, live-provider acceptance evidence, or release. Do not describe proposals as implemented behavior, and do not claim real model usefulness from mock responses.
 
 Before acting, inspect the actual Git status, recent commits, open pull requests, and the documents relevant to your task. Preserve existing user work. Determine the active milestone from `docs/roadmap.md` and the newest accepted or proposed records in `docs/decisions/`; do not rely on memory of an earlier session.
 
@@ -40,9 +40,9 @@ Run these commands before submitting implementation changes:
 
 ```sh
 cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
-cargo build --release
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cargo build --locked --release
 ```
 
 Use the narrowest useful test invocation while iterating, then run the full appropriate suite before review. Add tests for failure and recovery behavior, not only the successful path. Keep CLI presentation separate from controller behavior. Provider-proposed command strings are inert data in the fake executor; never introduce a host-shell fallback.
@@ -50,6 +50,10 @@ Use the narrowest useful test invocation while iterating, then run the full appr
 ## Product-usefulness principle
 
 Research guides engineering decisions, experiments validate behavioral improvements, and real user workflows determine whether those improvements are valuable. Every increment should state what capability exists, how the owner can exercise it, what evidence demonstrates it, what remains simulated, and how it leads to the next useful workflow. Do not build several milestones of infrastructure without testing a meaningful workflow.
+
+For changes to context, memory or model behavior, apply [the model upgrade principle](VISION.md#design-for-intelligence-abundance). Identify which assistance could be removed, how a replacement model can inspect authorized evidence, and how to detect stale advice. Keep the review focused on the current change.
+
+Review and test [each PR and each milestone](docs/roadmap.md#product-oriented-development-order) separately. Stop after the assigned PR for independent review and owner acceptance unless the owner explicitly authorizes further work.
 
 ## Research and evaluation integrity
 
@@ -76,7 +80,8 @@ Use semantic commits. Stage intended files explicitly and review the diff before
 
 ## Explicit non-goals for the current stage
 
-- No live model calls, provider authentication, network access, real command execution, host workspace mutation, containers, durable journal, SQLite, or session recovery in the current prototype.
+- No additional live provider dialect, streaming provider mode, automatic retry, provider fallback, real command execution, host workspace mutation, containers, durable journal, SQLite, or session recovery in the current prototype.
+- No live model call or source-code disclosure without a qualified provider-specific accounting strategy plus the explicit provider, model, data-class, file, timeout, input/output, cost and spending authorization enforced by `kriya ask`.
 - No Cargo workspace, plugin framework, scripting language, distributed event system, TUI, daemon, or multi-agent orchestrator.
 - No automatic Ganesh installation or service management.
 - No automatic cross-project memory publication.

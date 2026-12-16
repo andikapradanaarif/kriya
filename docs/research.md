@@ -76,6 +76,18 @@ Each row links to the version examined. Model lists identify the relevant compar
 
 The December work sharpens two choices. A cheap instruction can have opposite effects on two models, and a verified procedure can beat no memory while failing to separate from a simple summary. Neither justifies a universal policy. This is a targeted review, not a systematic search or a finding that no contrary work exists.
 
+## Questions for model upgrades
+
+These hypotheses extend the [Freehand review](#freehand). Its working-memory comparison changed transcript editing, the resource footer and the image interface together ([Appendix E](https://arxiv.org/pdf/2612.02442v2#page=22)). It leaves open how much context to supply and whether private experience transfers across models.
+
+| Question | Controlled comparison | What would change our decision? |
+|---|---|---|
+| When inference gets cheaper, where does extra reasoning help? | Give the same model and tasks the same maximum spend. Compare a single attempt, more reasoning on the initial attempt and a separate review pass. Keep required checks identical. | Retain extra work only if it improves independently checked, accepted outcomes enough to justify actual spend, latency and review time. |
+| When does a larger context beat selective retrieval? | On tasks where all authorized evidence fits, compare it in full with a selected subset from the same snapshot. Include partial corrections, obsolete advice and unrelated controls. Hold the model and output budget fixed. | Score whether the needed source was present, whether the action followed the current decision and whether the task passed. Prefer the simpler approach if selection adds no measurable value at the agreed quality and cost margins. |
+| Does verified experience survive a model change? | Freeze scoped lessons from model A before a cutoff. On unseen later tasks, compare model B with memory off, with A's lessons and with the permitted original evidence behind them. Keep B and the grader fixed across arms. | Count avoided repeat mistakes, new failures on previously solvable tasks and repeated user explanations. If the lessons lose important qualifiers, revisit how they are written or supplied. |
+
+Use the [evaluation protocol](evaluation.md#protocol-to-freeze-before-live-results) for any run. Repeat the comparison within each model version. A stronger model's higher baseline alone cannot establish a benefit from memory or assistance.
+
 ## Using evidence in decisions
 
 For a significant design or behavior change, use the existing proposal or ADR:

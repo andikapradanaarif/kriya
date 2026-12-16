@@ -1,6 +1,6 @@
 # Review gates and implementation roadmap
 
-**Current state** · The repository contains the M0 design foundation and the first executable offline prototype: a scripted provider, serial controller, counting fake executor, original fixture, oracle controls, and headless demo. This does not close M1. There is no live model integration, real executor, durable journal, isolated workspace, independent candidate execution, evaluation result, or release. Later milestones are proposals with explicit reconsideration points, not commitments. Crush remains the daily driver and comparator; Ganesh remains independently useful.
+**Current state** · The repository contains the M0 design foundation, the PR #2 offline prototype, and the PR #3 read-only assistant implementation. Implemented pieces include a scripted provider, serial controller, counting fake executor, original fixture, oracle controls, headless demo, explicit source-file context snapshots, deterministic dry-run previews, one bounded non-streaming OpenAI-compatible interaction, conditional pre-dispatch input-token bounds, cost ceilings, timeouts, cancellation and loopback provider tests. This does not close M1. There is no real executor, durable journal, isolated workspace, independent candidate execution, evaluation result, live-provider acceptance evidence, or release. Live model use remains unauthorized until the owner explicitly approves provider, model, data disclosure, limits and spending. Later milestones are proposals with explicit reconsideration points, not commitments. Crush remains the daily driver and comparator; Ganesh remains independently useful.
 
 ## Milestone overview
 
@@ -19,9 +19,11 @@ For M3–M6 memory decisions, consult the [Ganesh sources and proposed compariso
 
 ## Product-oriented development order
 
-The working principle is: research guides engineering decisions, experiments validate behavioral improvements, and real user workflows determine whether those improvements are valuable. Every slice should identify the capability added, how the owner exercises it, what evidence demonstrates it, what remains simulated, and the next useful workflow.
+**For each PR**, demonstrate one capability, give the owner a repeatable check and state what remains simulated. Independently review the diff and test a failure case. Recheck corrections at the new head before recommending a merge. Leave acceptance to the owner.
 
-The original kernel-first ordering remains necessary for real execution authority. However, a read-only question-answering alpha can safely appear before isolation because it has no shell execution or workspace mutation. That alpha is a product-learning slice, not evidence that the execution kernel is complete. It still requires explicit provider/model approval, source-data disclosure approval, bounded requests, enforceable cost ceilings, timeout behavior, credential hygiene, sanitized errors, and accurate usage reporting. If a strict cost ceiling cannot be enforced, the route is blocked rather than allowed to run uncapped.
+**At each milestone**, test the integrated workflow against its exit criteria. For M1, a scripted demo can pass while isolated execution and independent verification remain unproven. Record any remaining gap before declaring the milestone complete. When models change, revisit [the relevant comparisons](research.md#questions-for-model-upgrades) before carrying optional assistance forward.
+
+The original kernel-first ordering remains necessary for real execution authority. However, a read-only question-answering alpha can safely appear before isolation because it has no shell execution or workspace mutation. PR #3 implements that product-learning slice; it is not evidence that the execution kernel is complete. It still requires explicit provider/model approval, source-data disclosure approval, bounded requests, enforceable cost ceilings, timeout behavior, credential hygiene, sanitized errors, and accurate usage reporting before live use. If a strict cost ceiling cannot be enforced, the route is blocked rather than allowed to run uncapped. Loopback compatibility is not live-product acceptance.
 
 ## M1 target
 
@@ -38,25 +40,66 @@ The first task is a small, original POSIX-shell fixture with an off-by-one error
 | 3. Persist events and meter | 2 | Versioned append-only journal, durable intent before dispatch, at most one settlement per attempt and one terminal per run. Surface interrupted prefixes, spend, deadlines and missing usage | Inject clock, storage failure and process interruption at each boundary. Replay yields identical durable state and zero calls. Price known usage by hand | No interactive resume. Ambiguous dispatch and double-counted cache reads |
 | 4. Execute one isolated operation | 1–3 and approved backend | Preloaded image, disposable copy, bounded stdout/stderr and resources, no host fallback. Return only supported changes and evidence. Cancel the environment and descendants | Integration test on a disposable fixture, denied capability, absent runtime, timeout, output overflow, cancellation and cleanup. Assert unchanged host input | No general host checkout, package installation or network. Backend support may vary |
 | 5. Bind checks to the returned candidate | 3–4 | Run trusted checks on the final snapshot. A later edit, failed command that wrote files, missing result or changed check definition invalidates old evidence. Reconstructed patch matches graded bytes | End-to-end scripted repair against the real isolated fixture, stale-pass negative control, failed required check, unchecked final and blocked approval | No automatic repair, LSP or language-specific test inference. Build artifacts can pollute snapshots |
-| 6. Add bounded provider interaction | 2, owner-approved route/data class/spend | One compatible provider dialect, explicit settings, bounded requests, timeout, no hidden retry/model fallback, secret-free errors and accurate usage. The read-only alpha sends only explicitly selected files and cannot execute or mutate | Loopback mock for success, malformed response, timeout, cancellation, truncation, refusal, missing cost and rate limits. Assert sanitized outbound contract and zero workspace effects | No second live dialect, streaming, shell execution or unreviewed source disclosure. Provider compatibility and price ambiguity |
+| 6. Add bounded provider interaction | 2; owner-approved route/data class/spend before live use | One compatible provider dialect, explicit settings, bounded requests, timeout, no hidden retry/model fallback, secret-free errors and accurate usage. The read-only alpha sends only explicitly selected files and cannot execute or mutate | Loopback mock for success, malformed response, timeout, cancellation, truncation, refusal, missing cost and rate limits. Assert sanitized outbound contract and zero workspace effects | No second live dialect, streaming, shell execution or unreviewed source disclosure. Provider compatibility and price ambiguity |
 | 7. Validate the external comparison | 3, 5–6 | Export versioned trial summary and provenance, synthetic Harbor records and separate run identity. Detect wrong model, missing fields, duplicate IDs and no-op treatment | In disposable evaluator output compare foreign ingest to hand-checked expected rows. Run both fixtures twice and compare reconstructed state | No Go rewrite or frozen edits. Foreign telemetry can silently lose usage |
 | 8. Establish a memory-off baseline | 7, owner-approved model disclosure, protocol and spend | Freeze new pilot, check wire and mechanism parity, run authorized real tasks then A/A at agreed size. Report quality, cost, attention and attainable precision | Independent scoring, reconcile every scheduled cell, retain all attempts and uncertainty. Stop at the ceiling | No product superiority claim or memory arm. Weak power or route drift may preclude A/B |
 
-Work packages 1–5 close the M1 execution kernel. Package 6 may begin earlier as a read-only product alpha because it grants no execution authority; it does not close M1 and must not bypass the journal, isolation, or verification requirements for real coding. Packages 7–8 are evaluation-readiness work. A memory-off baseline is required before behavioral or comparative claims, not before calling the offline kernel complete.
+Work packages 1–5 close the M1 execution kernel. Package 6 has begun as the PR #3 read-only product alpha because it grants no execution authority; it does not close M1 and must not bypass the journal, isolation, or verification requirements for real coding. The implemented alpha is controlled-loopback-tested only until PR #3.1 qualifies one owner-approved route and live acceptance occurs. Packages 7–8 are evaluation-readiness work. A memory-off baseline is required before behavioral or comparative claims, not before calling the offline kernel complete.
 
-For implementation changes require `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test`. Require the isolated integration test from package 4 onward. `cargo build --release` is required before a PR claims distributable behavior. M1 closes when the offline fixture, journal, isolation, cancellation, candidate extraction and frozen-candidate checks pass their acceptance criteria. A fake-only pass cannot close the isolated execution milestone.
+For implementation changes require `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked`. Require the isolated integration test from package 4 onward. `cargo build --locked --release` is required before a PR claims distributable behavior. M1 closes when the offline fixture, journal, isolation, cancellation, candidate extraction and frozen-candidate checks pass their acceptance criteria. A fake-only pass cannot close the isolated execution milestone.
 
 ### Proposed review slices
 
 Treat this sequence as a proposal and subdivide further if a diff becomes hard to review:
 
 1. **PR #2 — bootstrap and scripted loop.** Packages 1–2: one Rust package, headless command, original fixture and oracle controls, domain types, explicit controller states, scripted provider and counting fake executor. Assert deterministic transitions, call counts and terminal reasons. Reject malformed, mixed, duplicate and parallel calls before dispatching the offending reply. No subprocess for task actions or grading, live provider, container, durable journal or external integration. A simulated pass is not independent acceptance.
-2. **PR #3 — first useful read-only coding assistant.** Package 6 limited to explicitly selected source files and a user-provided coding question. One approved compatible provider, bounded requests, timeout/cancellation behavior, usage reporting and sanitized errors. No shell execution, workspace mutation, memory, durable journal claim or benchmark. Acceptance: the owner can ask a real question over selected files and receive a useful answer while tests prove disclosure bounds, error sanitation and cost controls.
+2. **PR #3 — read-only assistant provider mechanics.** Package 6 limited to explicitly selected source files and a user-provided coding question. One explicitly configured compatible provider dialect, bounded requests, timeout/cancellation behavior, usage reporting and sanitized errors. No shell execution, workspace mutation, memory, durable journal claim or benchmark. Mechanical acceptance: controlled loopback tests prove disclosure bounds, error sanitation, timeout/cancellation behavior and cost controls. Externally hosted live use is blocked until the provider-qualification slice below establishes defensible accounting; mock answers are not evidence of usefulness.
 3. **PR #4 — operational reliability.** Package 3: append-only operational events, artifact references, replay, injected crash cases, deadline and budget accounting. Acceptance: no provider or executor call occurs during replay, and unsettled effects are explicit.
 4. **PR #5 — isolated executor and snapshots.** Package 4: backend probing, disposable fixture execution, resource limits, cancellation, cleanup and change-set extraction. Acceptance: integration succeeds on an approved runtime or is honestly blocked; host input is unchanged.
 5. **PR #6 — first real coding task.** Package 5 plus the already validated provider dialect: model-driven execution, reviewable patch output and frozen-candidate verification. Acceptance: reference patch passes, original and decoy fail, stale evidence is rejected, and no host fallback exists.
 6. **PR #7 — personal use and usability improvements.** Run real owner-approved project tasks, diagnose failures, improve CLI errors and measure acceptance, revision, review time, interventions, duration and cost. Acceptance: the first personal-use evidence review is complete; it is product discovery, not statistical superiority evidence.
-7. **PR #8 — first optional Ganesh experiment.** Use an existing local service with a verified narrow project binding, explicit retrieval, citation opening, exposure observations and a memory-off comparison. Acceptance: memory-off makes zero service calls and credential breadth is independently established.
+7. **PR #8 — first optional Ganesh experiment.** Revisit the timing against [ADR 0003](decisions/0003-ganesh-service-boundary.md), which proposes reversible working context first. Use an existing local service with a verified narrow project binding, explicit retrieval, citation opening, exposure observations and a memory-off comparison. Check that memory-off makes zero service calls and verify credential scope independently. Report task outcomes and regressions separately from those mechanical checks.
+
+### PR #3.1 — Provider qualification and first live acceptance
+
+This is a logical planning label, not a guaranteed GitHub pull-request number. Its objective is to enable one genuinely usable, explicitly authorized read-only provider route with defensible token and spending accounting. It should be small and independently reviewed. Do not treat it as approval for a second provider dialect or a general provider framework.
+
+Investigate the following strategies in order of applicability to the actual approved provider:
+
+1. trusted provider-enforced input and spending limits;
+2. a model-specific tokenizer with verified provider message framing and conservative additional overhead;
+3. another demonstrably defensible provider-specific input bound;
+4. separately authorized genuinely flat-rate or local inference configurations whose billing semantics are established.
+
+Do not assume that all OpenAI-compatible providers share tokenization, message framing, cache accounting or charging rules. A tokenizer must not become a mandatory dependency for every model or operating mode without justification.
+
+The qualification evidence should establish:
+
+- exact provider route and model identity;
+- request and response protocol compatibility;
+- tokenization and message-framing assumptions;
+- applicable pricing dimensions and price versions;
+- context-window and output-token limits;
+- a defensible pre-dispatch spending reservation;
+- comparisons between predicted and observed token usage;
+- handling of accounting discrepancies;
+- unknown and unresolved charging behavior;
+- explicit owner-authorized disclosure and spending;
+- real usefulness for selected engineering questions.
+
+A finite set of observed token-count comparisons can validate behavior on those inputs; it cannot by itself prove a universal upper-bound guarantee. The execution-journal work remains subsequent to this provider-qualification and product-learning step, while the execution-kernel milestone requirements remain unchanged.
+
+### Proposed first product acceptance exercise
+
+After PR #3.1 qualifies one route, and only with explicit owner authorization for disclosure and spend, ask Kriya five small engineering questions about its own source:
+
+1. explain controller termination behavior;
+2. identify when verification evidence becomes stale;
+3. explain resource reservation and cached-token arithmetic;
+4. review a small proposed implementation change;
+5. answer a question for which the supplied evidence is insufficient.
+
+For each answer record technical correctness, specific source-grounded evidence, missing evidence, fabricated or unsupported claims, usefulness to the owner, human correction required, input/output usage, latency, estimated cost, and whether the answer helped complete an actual engineering decision. This lightweight exercise is initial product acceptance evidence, not statistical superiority evidence or general model evaluation. Do not build an evaluation framework for it.
 
 A fake-only pass cannot close the isolated execution milestone. If the container runtime is missing, record the integration test as blocked. Do not install or start services automatically.
 
@@ -78,7 +121,7 @@ Provisional product-discovery targets:
 - zero unauthorized side effects;
 - zero fabricated verification claims.
 
-These are provisional product-discovery targets. They do not establish statistical superiority. The formal [evaluation methodology](evaluation.md) remains necessary for comparative and causal claims. Do not execute the personal-use evaluation as part of PR #2.
+These are provisional product-discovery targets. They do not establish statistical superiority. The formal [evaluation methodology](evaluation.md) remains necessary for comparative and causal claims. Do not execute the personal-use evaluation as part of PR #2 or PR #3.
 
 ## Later increments
 
@@ -97,7 +140,7 @@ Test [shared project decisions](memory-architecture.md#optional-shared-project-d
 
 ## Decisions for the owner
 
-- **Before PR #3** approve or reject the first provider route, model, data-disclosure class, request ceiling, cost ceiling, timeout behavior and exact source files that may be sent. Also review whether a read-only alpha is useful enough to justify provider work before the execution kernel closes.
+- **Before PR #3.1 and first live use** approve or reject the first provider route, exact model, API compatibility, accounting-qualification strategy, data-disclosure class, request ceiling, input/output limits, pricing inputs, cost ceiling, timeout/cancellation requirements and exact source files that may be sent. After the five-question owner acceptance exercise, review whether the read-only alpha is useful enough to justify continued provider work before the execution kernel closes.
 - **Before PR #5** approve the disposable Linux backend on macOS and patch-only output. Neither decision blocks the scripted loop or read-only alpha.
 - **Before live evaluation** select an approved route, model and data class, spending ceiling, maximum tolerated quality loss, minimum saving and attention limits. Crush's prior approvals do not carry over.
 - **Before durable capture** choose allowed projects, acceptance authority, raw-session retention, permitted remote disclosures and treatment of public material.
