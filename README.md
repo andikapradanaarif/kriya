@@ -2,7 +2,7 @@
 
 Kriya is an independent, research-informed coding-agent harness written in Rust. Its goal is to help software engineers complete work they can verify and accept, with less time spent repeating context, supervising routine steps and correcting mistakes.
 
-**Available today** · Run `kriya ask --dry-run` with a question and [explicitly selected files](#read-only-context-preview) to review the file list, sizes and snapshot digest before sharing anything. Run [`kriya demo`](#existing-offline-demo) to inspect a simulated repair. Provider tests use synthetic responses on loopback. Hosted model calls and real code execution remain unavailable.
+**Available today** · Run `kriya ask --dry-run` with a question and [explicitly selected files](#read-only-context-preview) to review the file list, sizes and snapshot digest before sharing anything. Run [`kriya demo`](#existing-offline-demo) to inspect a simulated repair. Provider tests use synthetic responses on loopback. The first OpenCode Go route is credential-gated and offline-qualified but not yet live-verified; real code execution remains unavailable.
 
 ## Why a new harness
 
@@ -178,7 +178,7 @@ The only external route profile implemented is:
 - public catalog: `https://opencode.ai/inference/go/v1/models`;
 - credential environment variable: `OPENCODE_GO_API_KEY`.
 
-OpenCode's [Go documentation](https://opencode.ai/docs/console/go/) and [harness documentation](https://opencode.ai/docs/console/harnesses) describe Console API-key access for coding agents and Chat Completions translation for Go text models. Ember's native API is documented as Responses, so exact translated Chat Completions compatibility still requires a live smoke test. The harness documentation also says free-tier chat models can be unavailable to third-party harnesses; whether this exact Go-catalog free model accepts Kriya's authenticated third-party request is therefore intentionally unclaimed until live evidence exists.
+OpenCode's [Go documentation](https://opencode.ai/docs/console/go/) and [harness documentation](https://opencode.ai/docs/console/harnesses) describe Console API-key access for coding agents and Chat Completions translation for Go text models. Create or select an OpenCode Console personal API key only in a workspace already authorized by the owner to use Go, then export it as `OPENCODE_GO_API_KEY` in the shell that invokes Kriya. Kriya deliberately does not reuse `OPENCODE_API_KEY`, another application's credential store or a key pasted into chat. Ember's native API is documented as Responses, so exact translated Chat Completions compatibility still requires a live smoke test. The harness documentation says free-tier chat models are only available from within OpenCode and other harnesses receive HTTP 403 even with a Console API key; it recommends paid models or a Go subscription. This Ember entry is nevertheless present in the Go catalog with zero prices and null monthly-usage metadata. Whether that Go-catalog entry accepts Kriya's authenticated third-party request without confusion with the free-tier restriction is intentionally unclaimed until live smoke evidence exists.
 
 Before an inference request, Kriya retrieves the public catalog without sending the API key, follows no redirect, performs no retry, bounds the response, and validates the exact model entry. Admission fails closed if the model is missing or duplicated, its display/canonical identity or reviewed native-API metadata drifts, any applicable text input/cached-read/output price is nonzero or missing, additional pricing dimensions appear, training is enabled, monthly-quota metadata appears, text modality or endpoint metadata is unsupported, or the catalog evidence becomes stale before preparation or dispatch. The catalog SHA-256 and retrieval timestamp are included in live JSON reports. This is current evidence, not a transactional billing guarantee: provider-side changes after retrieval, undocumented billing behavior, account-level balance fallback and regional enforcement cannot be excluded locally. Kriya does not inspect or modify OpenCode account settings.
 
@@ -190,9 +190,10 @@ Catalog and documentation verified on 2026-12-16 reported:
 - no model training on prompts/completions;
 - 30-day data retention;
 - limited regional availability under Meta policy;
-- free-for-a-limited-time availability.
+- free-for-a-limited-time availability;
+- a provider-side daily/request limit described in model documentation, whose exact remaining quota is not exposed in the public catalog.
 
-These values can change. Runtime catalog validation is required; do not treat this paragraph as standing authorization. The 30-day retention means only explicitly approved public or otherwise disclosable source should be sent.
+These values can change. Runtime catalog validation is required; do not treat this paragraph as standing authorization. The 30-day retention means only explicitly approved public or otherwise disclosable source should be sent. OpenCode Go also documents a workspace **Use balance** fallback after usage limits; Go Teams starts with it enabled. Kriya cannot inspect or modify that setting. Before any live zero-spend use, the owner must verify in OpenCode Console that balance fallback is disabled for the workspace whose key is used. A quota/rate-limit rejection is evidence and must not be retried or routed to paid capacity.
 
 A dry run remains offline and performs neither catalog retrieval nor inference:
 
@@ -209,7 +210,7 @@ kriya ask \
 After reviewing the file list and snapshot, an owner-authorized live invocation has this shape:
 
 ```sh
-OPENCODE_GO_API_KEY=<set-in-the-environment> kriya ask \
+kriya ask \
   --provider opencode-go \
   --model muse-ember-1.1-free \
   --file src/controller.rs \

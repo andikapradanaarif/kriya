@@ -438,50 +438,7 @@ fn assess_usage_cost_inner(
         );
     };
 
-    let cached_exceeds_prompt = match (usage.cached_input_tokens, usage.prompt_tokens) {
-        (Some(cached), Some(prompt)) => cached > prompt,
-        (Some(_), None) => true,
-        _ => false,
-    };
-    let cache_write_exceeds_prompt = match (usage.cache_write_tokens, usage.prompt_tokens) {
-        (Some(written), Some(prompt)) => written > prompt,
-        (Some(_), None) => true,
-        _ => false,
-    };
-    let prompt_subclasses_exceed_prompt = match (
-        usage.cached_input_tokens,
-        usage.cache_write_tokens,
-        usage.prompt_tokens,
-    ) {
-        (Some(cached), Some(written), Some(prompt)) => cached
-            .checked_add(written)
-            .map(|subclasses| subclasses > prompt)
-            .unwrap_or(true),
-        _ => false,
-    };
-    let reasoning_exceeds_completion = match (usage.reasoning_tokens, usage.completion_tokens) {
-        (Some(reasoning), Some(completion)) => reasoning > completion,
-        (Some(_), None) => true,
-        _ => false,
-    };
-    let total_inconsistent = match (
-        usage.total_tokens,
-        usage.prompt_tokens,
-        usage.completion_tokens,
-    ) {
-        (Some(total), Some(prompt), Some(completion)) => prompt
-            .checked_add(completion)
-            .map(|combined| total != combined)
-            .unwrap_or(true),
-        _ => false,
-    };
-    if usage.contains_malformed_fields
-        || cached_exceeds_prompt
-        || cache_write_exceeds_prompt
-        || prompt_subclasses_exceed_prompt
-        || reasoning_exceeds_completion
-        || total_inconsistent
-    {
+    if usage.contains_malformed_fields || usage_is_internally_inconsistent(usage) {
         return CostAssessment::new(
             CostStatus::UnknownInconsistentUsage,
             None,
@@ -617,7 +574,8 @@ fn zero_priced_assessment(
     let resource_compliance = if !violations.is_empty() {
         ResourceCompliance::Violation
     } else if usage.is_some_and(|usage| {
-        usage.completion_tokens.is_some()
+        usage.prompt_tokens.is_some()
+            && usage.completion_tokens.is_some()
             && !usage.contains_malformed_fields
             && !usage_is_internally_inconsistent(usage)
     }) {

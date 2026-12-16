@@ -2,7 +2,7 @@
 
 Kriya is a research-informed software product. Each milestone should make an engineering task easier to complete or establish a specific reliability requirement for that task. Review usability, correctness and maintainability in every increment.
 
-**Current state** · M1 is in progress. The CLI can simulate a repair and preview explicitly selected context. PR #3 verified the provider workflow against synthetic loopback responses. Hosted model calls, isolated execution, durable sessions and independently verified patches remain unavailable. Crush remains the daily driver and comparator. Ganesh remains independent and optional.
+**Current state** · M1 is in progress. The CLI can simulate a repair and preview explicitly selected context. PR #3 verified the provider workflow against synthetic loopback responses. The first OpenCode Go route is offline-qualified but has no live compatibility or acceptance evidence yet. Isolated execution, durable sessions and independently verified patches remain unavailable. Crush remains the daily driver and comparator. Ganesh remains independent and optional.
 
 **Next goal** · Let an engineer ask a question about selected files and check the answer against the source. Qualify one provider and run the [first product acceptance exercise](#proposed-first-product-acceptance-exercise) with owner approval. Record whether the answer helped the engineer make a decision and how much correction it required.
 

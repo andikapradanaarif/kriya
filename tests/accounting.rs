@@ -649,3 +649,23 @@ fn caller_supplied_zero_rate_card_alone_is_not_zero_price_qualification() {
     assert_eq!(assessment.status, CostStatus::UnknownMissingUsage);
     assert_eq!(assessment.amount_usd_micros, None);
 }
+
+#[test]
+fn zero_priced_partial_usage_preserves_the_resource_evidence_gap() {
+    let reservation = reserve_zero_priced_request(ZeroCostAuthorization {
+        max_output_tokens: 4_096,
+        max_cost_usd_micros: 0,
+    })
+    .unwrap();
+    let usage = UsageObservation {
+        completion_tokens: Some(8),
+        ..UsageObservation::default()
+    };
+
+    let assessment = assess_zero_priced_usage_cost(Some(&usage), &reservation);
+
+    assert_eq!(assessment.status, CostStatus::ZeroPriced);
+    assert_eq!(assessment.amount_usd_micros, Some(0));
+    assert_eq!(assessment.resource_compliance, ResourceCompliance::Unknown);
+    assert!(assessment.detail.contains("omits prompt or completion"));
+}

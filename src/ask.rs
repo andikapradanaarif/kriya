@@ -1135,6 +1135,20 @@ fn render_live_human(report: &AskReport) -> String {
                 qualification.limited_regions
             ),
         );
+        write_line(
+            &mut output,
+            format!(
+                "  Usage limits     {}",
+                qualification.server_side_usage_limits
+            ),
+        );
+        write_line(
+            &mut output,
+            format!(
+                "  Balance fallback {}",
+                qualification.account_balance_fallback
+            ),
+        );
     }
 
     write_line(&mut output, "");
