@@ -1,6 +1,6 @@
 use crate::accounting::UsageObservation;
 use crate::context::ContextSnapshot;
-use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
+use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, USER_AGENT};
 use reqwest::{Client, StatusCode, Url};
 use serde::Serialize;
 use serde_json::Value;
@@ -23,6 +23,8 @@ pub struct OpenAiCompatibleConfig {
     timeout: Duration,
     connect_timeout: Duration,
     max_response_bytes: usize,
+    user_agent: Option<String>,
+    opencode_session: Option<String>,
 }
 
 impl fmt::Debug for OpenAiCompatibleConfig {
@@ -34,6 +36,11 @@ impl fmt::Debug for OpenAiCompatibleConfig {
             .field("timeout", &self.timeout)
             .field("connect_timeout", &self.connect_timeout)
             .field("max_response_bytes", &self.max_response_bytes)
+            .field("user_agent", &self.user_agent)
+            .field(
+                "opencode_session",
+                &self.opencode_session.as_ref().map(|_| "<present>"),
+            )
             .finish()
     }
 }
@@ -73,7 +80,17 @@ impl OpenAiCompatibleConfig {
             timeout,
             connect_timeout,
             max_response_bytes,
+            user_agent: None,
+            opencode_session: None,
         })
+    }
+
+    /// Attach the client identification required by OpenCode Go for one
+    /// one-shot conversation. This is crate-internal so generic loopback
+    /// configuration cannot accidentally gain provider-specific authority.
+    pub(crate) fn identify_as_opencode_go(&mut self, session_id: String) {
+        self.user_agent = Some(crate::opencode_go::kriya_user_agent());
+        self.opencode_session = Some(session_id);
     }
 
     pub fn endpoint(&self) -> &Url {
@@ -413,11 +430,17 @@ pub(crate) async fn invoke_openai_chat_completion(
             }
         };
 
-        let http_request = client
+        let mut http_request = client
             .post(config.endpoint.clone())
             .header(CONTENT_TYPE, "application/json")
             .header(AUTHORIZATION, format!("Bearer {}", config.api_key))
             .body(request.body);
+        if let Some(user_agent) = &config.user_agent {
+            http_request = http_request.header(USER_AGENT, user_agent);
+        }
+        if let Some(session) = &config.opencode_session {
+            http_request = http_request.header("x-opencode-session", session);
+        }
         observed_requests.fetch_add(1, Ordering::SeqCst);
         let response = http_request.send().await;
         let mut response = match response {
@@ -889,5 +912,94 @@ fn optional_u64_evidence(
             *contains_malformed_fields = true;
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::{build_context_snapshot, ContextLimits};
+    use std::path::PathBuf;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn opencode_go_identification_headers_are_bound_to_transport() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut raw = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            let header_end = loop {
+                let read = stream.read(&mut chunk).await.unwrap();
+                assert!(read > 0);
+                raw.extend_from_slice(&chunk[..read]);
+                if let Some(position) = raw.windows(4).position(|window| window == b"\r\n\r\n") {
+                    break position + 4;
+                }
+            };
+            let headers = String::from_utf8(raw[..header_end].to_vec()).unwrap();
+            let content_length = headers
+                .split("\r\n")
+                .find_map(|line| {
+                    line.to_ascii_lowercase()
+                        .strip_prefix("content-length:")
+                        .and_then(|value| value.trim().parse::<usize>().ok())
+                })
+                .unwrap();
+            while raw.len() < header_end + content_length {
+                let read = stream.read(&mut chunk).await.unwrap();
+                assert!(read > 0);
+                raw.extend_from_slice(&chunk[..read]);
+            }
+            let body = br#"{"id":"chatcmpl-test","model":"loopback-model","choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                String::from_utf8_lossy(body)
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+            (headers, raw[header_end..].to_vec())
+        });
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(temp.path()).unwrap();
+        std::fs::write(root.join("source.rs"), "fn answer() -> u8 { 42 }\n").unwrap();
+        let snapshot = build_context_snapshot(
+            &root,
+            &[PathBuf::from("source.rs")],
+            "What does answer return?",
+            &ContextLimits::default(),
+        )
+        .unwrap();
+        let mut config = OpenAiCompatibleConfig::new(
+            &format!("http://{address}/v1"),
+            "loopback-model",
+            "dummy-opencode-key",
+            Duration::from_secs(2),
+            Duration::from_millis(250),
+            16_384,
+        )
+        .unwrap();
+        config.identify_as_opencode_go("ses_kriya_test".to_string());
+        let serialized =
+            serialize_chat_completion_request(&snapshot, "loopback-model", 16).unwrap();
+
+        let exchange =
+            invoke_openai_chat_completion(&config, serialized, std::future::pending()).await;
+        let (headers, body) = server.await.unwrap();
+
+        assert!(headers.to_ascii_lowercase().contains("user-agent: kriya/"));
+        assert!(headers
+            .to_ascii_lowercase()
+            .contains("x-opencode-session: ses_kriya_test"));
+        assert!(headers
+            .to_ascii_lowercase()
+            .contains("authorization: bearer dummy-opencode-key"));
+        let request_json: Value = serde_json::from_slice(&body).unwrap();
+        assert!(request_json.get("tools").is_none());
+        assert_eq!(request_json["stream"], false);
+        assert!(exchange.outcome.is_answer());
     }
 }

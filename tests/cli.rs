@@ -13,6 +13,7 @@ fn kriya(args: &[&str]) -> Output {
         .env_remove("KRIYA_OPENAI_API_KEY")
         .env_remove("KRIYA_OPENAI_BASE_URL")
         .env_remove("KRIYA_OPENAI_MODEL")
+        .env_remove("OPENCODE_GO_API_KEY")
         .env_remove("KRIYA_TEST_LOOPBACK_KEY");
     command.output().expect("kriya test binary should execute")
 }
@@ -427,4 +428,145 @@ fn serialized_request_size_limit_is_enforced_offline() {
     let value: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["error"]["kind"], "serialized_request_too_large");
     assert_eq!(value["dispatch_attempts"], 0);
+}
+
+#[test]
+fn opencode_go_dry_run_is_offline_and_uses_the_qualified_model_identity() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = canonical(&temp);
+    write_file(Path::new(&root), "src/a.rs", b"fn answer() -> u8 { 42 }\n");
+
+    let output = kriya(&[
+        "ask",
+        "--workspace-root",
+        &root,
+        "--file",
+        "src/a.rs",
+        "--question",
+        "What does answer return?",
+        "--provider",
+        "opencode-go",
+        "--model",
+        "muse-ember-1.1-free",
+        "--dry-run",
+        "--json",
+    ]);
+
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["mode"], "dry_run");
+    assert_eq!(value["status"], "preview");
+    assert_eq!(value["dispatch_attempts"], 0);
+    assert!(value["provider"].is_null());
+    assert!(value["provider_qualification"].is_null());
+    assert!(value["sizes"]["serialized_request_bytes"].is_number());
+    assert!(value["sizes"]["estimated_input_tokens"].is_null());
+}
+
+#[test]
+fn opencode_go_live_requires_the_dedicated_credential_before_any_provider_call() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = canonical(&temp);
+    write_file(Path::new(&root), "src/a.rs", b"fn answer() -> u8 { 42 }\n");
+
+    let output = kriya(&[
+        "ask",
+        "--workspace-root",
+        &root,
+        "--file",
+        "src/a.rs",
+        "--question",
+        "What does answer return?",
+        "--authorize-live",
+        "--approved-data-class",
+        "public-kriya-source",
+        "--provider",
+        "opencode-go",
+        "--model",
+        "muse-ember-1.1-free",
+        "--max-cost-usd-micros",
+        "0",
+        "--json",
+    ]);
+
+    assert_eq!(output.status.code(), Some(4));
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["error"]["kind"], "missing_provider_configuration");
+    assert!(value["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("OPENCODE_GO_API_KEY"));
+    assert_eq!(value["dispatch_attempts"], 0);
+}
+
+#[test]
+fn opencode_go_rejects_model_substitution_before_credential_or_catalog_use() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = canonical(&temp);
+    write_file(Path::new(&root), "src/a.rs", b"fn answer() -> u8 { 42 }\n");
+
+    let output = kriya(&[
+        "ask",
+        "--workspace-root",
+        &root,
+        "--file",
+        "src/a.rs",
+        "--question",
+        "What does answer return?",
+        "--authorize-live",
+        "--approved-data-class",
+        "public-kriya-source",
+        "--provider",
+        "opencode-go",
+        "--model",
+        "muse-ember-1.1-contributor",
+        "--max-cost-usd-micros",
+        "0",
+        "--json",
+    ]);
+
+    assert_eq!(output.status.code(), Some(4));
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["error"]["kind"], "unsupported_provider_model");
+    assert_eq!(value["dispatch_attempts"], 0);
+}
+
+#[test]
+fn opencode_go_rejects_manual_pricing_and_loopback_overrides() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = canonical(&temp);
+    write_file(Path::new(&root), "src/a.rs", b"fn answer() -> u8 { 42 }\n");
+
+    for extra in [
+        vec!["--input-price-usd-micros-per-million-tokens", "0"],
+        vec!["--controlled-loopback-test", ""],
+        vec!["--api-key-env", "OPENCODE_GO_API_KEY"],
+    ] {
+        let mut args = vec![
+            "ask",
+            "--workspace-root",
+            &root,
+            "--file",
+            "src/a.rs",
+            "--question",
+            "What does answer return?",
+            "--authorize-live",
+            "--approved-data-class",
+            "public-kriya-source",
+            "--provider",
+            "opencode-go",
+            "--model",
+            "muse-ember-1.1-free",
+            "--max-cost-usd-micros",
+            "0",
+            "--json",
+        ];
+        args.extend(extra.iter().filter(|value| !value.is_empty()).copied());
+        let output = kriya(&args);
+
+        assert_eq!(output.status.code(), Some(4));
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(value["error"]["kind"], "conflicting_provider_configuration");
+        assert_eq!(value["dispatch_attempts"], 0);
+    }
 }

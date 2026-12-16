@@ -59,9 +59,10 @@ Implemented today:
 - human-readable and schema-versioned JSON demonstration output;
 - `kriya ask`, a read-only workflow over explicitly selected text files;
 - deterministic offline context previews with file digests, byte counts and a snapshot digest;
-- one bounded non-streaming OpenAI-compatible chat-completions interaction, guarded by explicit live authorization, a computed pre-dispatch input-token upper-bound policy, timeout settings, an output-token cap, response-size limits and an integer micro-USD spending ceiling;
-- typed handling for empty answers, refusals, truncation, unexpected tool or function calls, model-identity mismatches, malformed responses, provider errors, rate limiting, authentication failure, transport failure, timeout, cancellation, missing usage and oversized responses, with independently valid usage and metadata preserved across answer-shape failures;
-- controlled-loopback provider tests using dummy credentials. Externally hosted live use is blocked until a provider-specific accounting strategy is qualified.
+- one bounded non-streaming OpenAI-compatible chat-completions interaction, guarded by explicit live authorization, timeout settings, an output-token cap, response-size limits and an integer micro-USD spending ceiling;
+- one narrowly qualified external route profile for OpenCode Go `muse-ember-1.1-free`, using current unauthenticated catalog validation to establish exact-model zero text pricing before dispatch;
+- controlled-loopback provider tests using dummy credentials and the separate test-only serialized-byte input-token upper-bound policy;
+- typed handling for empty answers, refusals, truncation, unexpected tool or function calls, model-identity mismatches, malformed responses, provider errors, rate limiting, authentication failure, transport failure, timeout, cancellation, missing usage and oversized responses, with independently valid usage and metadata preserved across answer-shape failures.
 
 Not implemented:
 
@@ -72,7 +73,7 @@ Not implemented:
 - containers, isolation, snapshots, patch extraction or independent candidate verification;
 - Ganesh, EpocNote, persistent memory, learning, benchmarks or a TUI.
 
-The demo proves controller mechanics only. It does not establish autonomous coding ability, model quality, real verification, or improvement over any existing agent. The read-only workflow's loopback tests use a synthetic local server and prove transport, disclosure and accounting mechanics only; they do not demonstrate real provider compatibility or that any real model answer is useful. Local dry runs, synthetic loopback operation, authorized external model use and product acceptance remain distinct evidence levels.
+The demo proves controller mechanics only. It does not establish autonomous coding ability, model quality, real verification, or improvement over any existing agent. The read-only workflow's loopback tests use a synthetic local server and prove transport, disclosure and accounting mechanics only. The OpenCode Go route has offline qualification and protocol-preparation tests, but no live Ember compatibility or product-acceptance evidence has been recorded in this revision because the dedicated credential was unavailable. Local dry runs, synthetic loopback operation, authorized external model use and product acceptance remain distinct evidence levels.
 
 ## Build and offline checks
 
@@ -175,9 +176,73 @@ The fixed system instruction is in `src/context.rs` as `READ_ONLY_INSTRUCTIONS`.
 
 ## Controlled live read-only requests
 
-Live transport is intentionally gated and currently test-only. `--authorize-live` alone is not sufficient: a live request also requires an explicit approved data-class label, provider base URL, model, API-key environment variable, total timeout, connection timeout, output-token cap, approved input-token ceiling, input-token upper-bound policy, input and output prices, and maximum authorized spend. The base URL and model may be supplied by `--provider-base-url`/`--model` or the environment variables `KRIYA_OPENAI_BASE_URL` and `KRIYA_OPENAI_MODEL`; the key itself is read only from the variable named by `--api-key-env` (default `KRIYA_OPENAI_API_KEY`). Do not put the key on the command line.
+Live transport is intentionally gated. `--authorize-live` alone is never sufficient. Every live invocation also requires an explicit approved data-class label, exact model selection, bounded source/input size, output-token cap, timeouts and maximum authorized spend. Credentials are read only from environment variables; do not put a key on the command line.
 
-Externally hosted live routes are rejected before dispatch in this revision. Kriya does not yet have a qualified provider-specific relationship between serialized request bytes and billable input tokens, so selecting `serialized-request-bytes-v1`, increasing the owner ceiling or increasing the spending ceiling cannot admit an external route. The only currently admissible provider interaction is a controlled synthetic loopback test under the owner's control. A loopback address alone is not sufficient evidence that the service is synthetic or free; the explicit `--controlled-loopback-test` admission is required and is rejected for non-loopback routes.
+### Qualified OpenCode Go route
+
+The only external route profile implemented is:
+
+- provider: `opencode-go`;
+- exact model: `muse-ember-1.1-free` (`Muse Ember 1.1 Free`);
+- base URL: `https://opencode.ai/inference/go/openai/v1`;
+- Chat Completions endpoint: `https://opencode.ai/inference/go/openai/v1/chat/completions`;
+- public catalog: `https://opencode.ai/inference/go/v1/models`;
+- credential environment variable: `OPENCODE_GO_API_KEY`.
+
+OpenCode's [Go documentation](https://opencode.ai/docs/console/go/) and [harness documentation](https://opencode.ai/docs/console/harnesses) describe Console API-key access for coding agents and Chat Completions translation for Go text models. Ember's native API is documented as Responses, so exact translated Chat Completions compatibility still requires a live smoke test. The harness documentation also says free-tier chat models can be unavailable to third-party harnesses; whether this exact Go-catalog free model accepts Kriya's authenticated third-party request is therefore intentionally unclaimed until live evidence exists.
+
+Before an inference request, Kriya retrieves the public catalog without sending the API key, follows no redirect, performs no retry, bounds the response, and validates the exact model entry. Admission fails closed if the model is missing or duplicated, its display/canonical identity or reviewed native-API metadata drifts, any applicable text input/cached-read/output price is nonzero or missing, additional pricing dimensions appear, training is enabled, monthly-quota metadata appears, text modality or endpoint metadata is unsupported, or the catalog evidence becomes stale before preparation or dispatch. The catalog SHA-256 and retrieval timestamp are included in live JSON reports. This is current evidence, not a transactional billing guarantee: provider-side changes after retrieval, undocumented billing behavior, account-level balance fallback and regional enforcement cannot be excluded locally. Kriya does not inspect or modify OpenCode account settings.
+
+Catalog and documentation verified on 2026-12-16 reported:
+
+- context limit 1,048,576 tokens and provider output limit 270,000 tokens;
+- input, cached-read and output prices all numeric zero;
+- reasoning support and native Responses API;
+- no model training on prompts/completions;
+- 30-day data retention;
+- limited regional availability under Meta policy;
+- free-for-a-limited-time availability.
+
+These values can change. Runtime catalog validation is required; do not treat this paragraph as standing authorization. The 30-day retention means only explicitly approved public or otherwise disclosable source should be sent.
+
+A dry run remains offline and performs neither catalog retrieval nor inference:
+
+```sh
+kriya ask \
+  --provider opencode-go \
+  --model muse-ember-1.1-free \
+  --file src/controller.rs \
+  --file src/protocol.rs \
+  --question 'How does controller termination work?' \
+  --dry-run
+```
+
+After reviewing the file list and snapshot, an owner-authorized live invocation has this shape:
+
+```sh
+OPENCODE_GO_API_KEY=<set-in-the-environment> kriya ask \
+  --provider opencode-go \
+  --model muse-ember-1.1-free \
+  --file src/controller.rs \
+  --file src/protocol.rs \
+  --question 'How does controller termination work?' \
+  --expect-snapshot <reviewed-lowercase-sha256> \
+  --authorize-live \
+  --approved-data-class public-kriya-source \
+  --max-cost-usd-micros 0
+```
+
+The qualified profile supplies the exact route and zero-price rate card; users must not also pass manual prices, an input-token-bound policy, a loopback override, a provider base URL or a different API-key variable. The explicit zero micro-USD ceiling is required. The default resource bounds are a 4,096-token output ceiling, 120-second total timeout and 10-second connection timeout. Lower values may be supplied; values above those application ceilings are rejected. Source, aggregate and serialized-request byte limits remain separate controls. Kriya sends a `kriya/<version>` user agent and an `x-opencode-session` value derived from the reviewed one-shot snapshot digest, as OpenCode requests for coding-agent traffic. It does not send the API key to the catalog endpoint.
+
+For this verified zero-priced route, Kriya does not fabricate tokenizer estimates and does not claim that serialized bytes bound billable tokens. Monetary admission is based on the fresh exact-model zero-price evidence plus the explicit zero-spend ceiling. Input tokens remain unknown before dispatch. Provider-reported usage is still recorded after dispatch. Assessed marginal cost is zero only when the exact requested model identity is returned and the qualified route policy applies; missing or inconsistent usage is preserved as a resource-evidence gap rather than treated as zero resource use. A complete answer with insufficient resource evidence is not a clean compliant success.
+
+No live Ember inference request had been made in this revision: the live request count was zero because `OPENCODE_GO_API_KEY` was unavailable in the development environment. Offline tests do not contact OpenCode.
+
+### Controlled loopback transport tests
+
+The generic manually configured live path remains test-oriented. It requires provider base URL, model, API-key environment variable, total timeout, connection timeout, output-token cap, approved input-token ceiling, input-token upper-bound policy, input and output prices, and maximum authorized spend. The base URL and model may be supplied by `--provider-base-url`/`--model` or `KRIYA_OPENAI_BASE_URL`/`KRIYA_OPENAI_MODEL`; the key is read from `--api-key-env` (default `KRIYA_OPENAI_API_KEY`).
+
+Unqualified externally hosted routes are rejected before dispatch when they rely on `serialized-request-bytes-v1`. A user-supplied zero rate card alone is not provider qualification. The only admissible use of that input-bound policy is a controlled synthetic loopback test under the owner's control. A loopback address alone is not evidence that the service is synthetic or free; explicit `--controlled-loopback-test` admission is required and is rejected for non-loopback routes.
 
 A controlled loopback compatibility invocation has this shape. Use a local test server and dummy credentials only; it proves transport, disclosure and accounting mechanics, not real provider compatibility or usefulness:
 
@@ -197,31 +262,29 @@ kriya ask \
   --input-token-bound-policy serialized-request-bytes-v1 \
   --controlled-loopback-test \
   --max-cost-usd-micros <spending-ceiling> \
-  --input-price-usd-micros-per-million-tokens <input-price> \
-  --output-price-usd-micros-per-million-tokens <output-price> \
-  --expect-snapshot '<64 lowercase hex digest from dry run>' \
-  --json
+  --input-price-usd-micros-per-million-tokens <price> \
+  --output-price-usd-micros-per-million-tokens <price>
 ```
 
-Only non-streaming `POST /chat/completions` for one OpenAI-compatible dialect is implemented. The request contains the model identifier, `max_completion_tokens`, `stream: false`, one system instruction and one user message. It contains no tool schema. Redirects are disabled and the pinned reqwest client is explicitly configured with its never-retry policy. If a remote route is qualified in the future it must use HTTPS; plain HTTP is accepted only for loopback test servers, and HTTPS alone does not qualify external use. No claim is made that every API marketed as OpenAI-compatible is supported. Reports count logical application-level dispatch attempts; local code cannot always prove whether a failed attempt completed at the network layer, while the never-retry policy prevents the HTTP client from issuing additional retry requests for that logical dispatch.
+Only non-streaming `POST /chat/completions` for one OpenAI-compatible dialect is implemented. The request contains the model identifier, `max_completion_tokens`, `stream: false`, one system instruction and one user message. It contains no tool schema. Redirects are disabled and the pinned reqwest client is configured with `reqwest::retry::never()`; no automatic retry, fallback model or second attempt exists. HTTPS is required outside loopback. Plain HTTP is accepted only for loopback test servers.
 
-The response must contain a returned `model` exactly equal to the requested identifier. Aliases that resolve to a different returned snapshot identifier are not accepted in this slice because Kriya does not implement alias mapping in this slice; use an exact approved model identifier whose response identity matches it. Missing or mismatched identity is a typed failure and the requested model's prices are not applied to that response. Non-null `tool_calls` or legacy `function_call` fields are rejected even when textual content is also present; null optional fields remain ordinary absent fields.
-
-The data that can leave the local environment is limited to the explicit question, the exact bytes of the selected files, their logical paths, file byte counts/digests in message framing, the fixed instruction, model identifier, output cap and non-streaming setting. `--approved-data-class` is a provenance label for the owner's authorization decision; it is not a scanner and cannot prove that a selected file is safe to disclose. The user remains responsible for selecting only approved files.
+The data that can leave the local environment is limited to the explicit question, the exact bytes of the selected files, their logical paths, file byte counts/digests in message framing, the fixed instruction, model identifier, output cap and non-streaming setting. `--approved-data-class` is a local accountability label; it does not classify data by itself. The user remains responsible for the disclosure decision.
 
 If `--expect-snapshot` is supplied and the newly captured snapshot digest differs, Kriya exits before dispatch. This protects the reviewed-files/transmitted-files correspondence for one command invocation. It is not a general file-monitor or permission system.
 
 ## Cost, timeout and cancellation controls
 
-Cost accounting uses integer micro-USD. Live admission currently supports one input-bound policy, `serialized-request-bytes-v1`, only for explicit controlled synthetic loopback tests. It uses the exact serialized JSON request byte count as the pre-dispatch input-token upper bound. This is deliberately not a universal bytes-to-tokens conversion, exact tokenizer evidence, or a qualified external provider billing bound. Dry-run previews do not require the policy and perform zero provider requests.
+Cost accounting uses integer micro-USD and distinguishes two admission modes. Controlled loopback tests use the test-only `serialized-request-bytes-v1` input-bound policy. The qualified OpenCode Go route instead uses fresh exact-model zero-price catalog evidence and has no pre-dispatch input-token bound. A caller-supplied zero rate card by itself never selects the zero-priced assessment mode.
 
-The report keeps accounting concepts separate: serialized request bytes are exact local framing evidence; estimated input tokens are unavailable (`null`) because no approved tokenizer is bundled; the pre-dispatch upper bound is a policy-dependent conservative enforcement value; the owner input ceiling is authorization, not evidence about request size; provider-reported usage is post-response evidence; an estimated charge is an integer upper-bound calculation; unresolved or unknown charge is never zero; and confirmed resource violations are separate from monetary cost.
+The report keeps accounting concepts separate: serialized request bytes are exact local framing evidence; estimated input tokens are unavailable (`null`) because no approved tokenizer is bundled; a pre-dispatch token upper bound exists only where a qualified policy establishes one; owner ceilings are authorization rather than evidence about request size; provider context/output limits are provider metadata; provider-reported usage is post-response evidence; zero marginal monetary cost is not zero resource use; unresolved or unknown charge is never zero; and confirmed resource violations are separate from monetary cost.
 
-Before dispatch Kriya requires the owner-approved input-token ceiling to be at least the computed bound, then reserves a conservative maximum from that computed input-token upper bound, the single authorized output-token cap serialized into the request and the supplied input/cached-input/output rates. The reservation and rate card used after the response are carried together from request preparation. If no enforceable upper bound can be established or the reservation exceeds the spending ceiling, admission fails before dispatch.
+For controlled loopback admission, Kriya requires the owner-approved input-token ceiling to be at least the computed serialized-byte bound, then reserves a conservative maximum from that bound, the single authorized output-token cap serialized into the request and the supplied input/cached-input/output rates. The reservation and rate card used after the response are carried together from request preparation. If no enforceable upper bound can be established or the reservation exceeds the spending ceiling, admission fails before dispatch.
 
-The input rate must be the highest applicable input-side rate for the approved model and route, including any cache-write or other input-class charge. Cached input is a subset of prompt input and reasoning tokens are already included in billed completion tokens. Input subclasses are combined in integer numerator arithmetic and rounded once, so internally consistent usage within the token bounds cannot exceed the reservation merely because cached and uncached fractions were rounded separately.
+For qualified OpenCode Go admission, the exact input/cached-read/output rate dimensions validated in the current catalog are all zero. The reservation is exactly zero micro-USD and is admitted only with an explicit zero micro-USD spending ceiling. `cost.reservation` input-token fields are `null`, meaning no defensible pre-dispatch token bound exists; they do not mean zero tokens. The provider context limit is reported as metadata, not converted into a fabricated local token estimate.
 
-After a response Kriya independently compares reported prompt tokens with the owner input ceiling and computed input upper bound, completion tokens with the output cap, and assessed cost with the reservation. Violations are machine-readable in `cost.assessment.violations` and are preserved even when another usage measurement is missing or inconsistent. Missing usage, malformed or inconsistent usage fields, missing pricing, unsupported model identity or arithmetic overflow produce unknown cost rather than zero. Local timeout or cancellation cannot prove that the provider stopped work or stopped billing, so those outcomes remain unresolved rather than free.
+For manually priced routes the input rate must be the highest applicable input-side rate for the approved model and route, including any cache-write or other input-class charge. Cached input is a subset of prompt input and reasoning tokens are already included in billed completion tokens. Input subclasses are combined in integer numerator arithmetic and rounded once, so internally consistent usage within the token bounds cannot exceed the reservation merely because cached and uncached fractions were rounded separately.
+
+After a response Kriya independently compares reported prompt tokens with any owner input ceiling and computed input upper bound that exist, completion tokens with the output cap, and assessed cost with the reservation. Violations are machine-readable in `cost.assessment.violations` and are preserved even when another usage measurement is missing or inconsistent. On manually priced routes, missing usage, malformed or inconsistent usage fields, missing pricing, unsupported model identity or arithmetic overflow produce unknown cost rather than zero. On the qualified zero-priced route, assessed marginal monetary cost is zero independent of token usage, but missing, malformed or inconsistent usage remains explicit resource-evidence unknown; unsupported returned-model identity makes cost unknown because the qualification no longer applies. Local timeout or cancellation cannot prove that the provider stopped work or stopped billing, so those outcomes remain unresolved rather than free.
 
 Response parsing separates evidence extraction from answer interpretation. Valid prompt/completion counters, returned-model identity, response identifiers and finish reasons survive unrelated malformed answers whenever they are independently parseable. Malformed optional usage fields mark the usage observation as untrustworthy for monetary pricing without erasing valid top-level counters. A malformed answer therefore cannot conceal a confirmed token-limit violation, while missing or wholly unparseable JSON remains malformed with unknown usage.
 
@@ -260,7 +323,7 @@ A response with `finish_reason: "length"` is reported as truncated rather than a
 
 Kriya distinguishes mechanical verification, offline development evidence, A/A calibration, controlled A/B evidence, held-out validation, production dogfooding, and causal claims. Passing implementation tests does not prove that a behavioral feature improves outcomes. A discretionary policy must be independently enableable, disableable, versioned, measured, reversible, and eligible for retirement.
 
-The owner can now exercise offline deterministic context previews and the controlled synthetic loopback assistant workflow over explicitly selected files. These modes establish exact source selection, bounded request construction, provider-protocol behavior, resource accounting, sanitized errors, and the absence of shell execution or workspace mutation. Externally hosted model use remains blocked until the provider-qualification work package establishes a defensible accounting strategy and the owner separately approves the provider, model, data disclosure, and spending. Owner acceptance with a real authorized model remains necessary before calling the workflow useful in practice.
+The owner can now exercise offline deterministic context previews, the controlled synthetic loopback assistant workflow and the offline-qualified OpenCode Go route over explicitly selected files. These modes establish exact source selection, bounded request construction, provider-protocol behavior, resource accounting, sanitized errors, and the absence of shell execution or workspace mutation. Live Ember compatibility, answer usefulness and owner acceptance remain unproven until the dedicated credential is available and the explicitly authorized smoke/product acceptance sequence is completed.
 
 ## Licensing and provenance
 
