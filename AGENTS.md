@@ -2,7 +2,7 @@
 
 ## Purpose and current state
 
-Kriya is an independent Rust coding-agent execution-harness experiment. Its central question is whether a harness can learn the minimum necessary intervention for each model and task while improving through verified personal experience.
+Kriya is an independent, research-informed coding-agent harness written in Rust. Build it for everyday software engineering. Judge progress by the correct work users accept and the time, cost and attention it takes them to get there.
 
 The repository contains the M0 design foundation, the PR #2 offline Rust prototype, and a PR #3 read-only question workflow. Implemented executable behavior is limited to the deterministic `kriya demo` controller simulation and `kriya ask` over explicitly selected files. The ask workflow has one controlled-loopback-tested, non-streaming OpenAI-compatible provider adapter with explicit authorization, a test-only serialized-byte input-token upper-bound policy, cost ceilings, timeouts and cancellation. Externally hosted live use is blocked until provider-specific accounting is qualified. There is still no autonomous coding agent, real executor, durable journal, Ganesh client, EpocNote integration, benchmark result, live-provider acceptance evidence, or release. Do not describe proposals as implemented behavior, and do not claim real model usefulness from mock responses.
 
@@ -49,7 +49,9 @@ Use the narrowest useful test invocation while iterating, then run the full appr
 
 ## Product-usefulness principle
 
-Research guides engineering decisions, experiments validate behavioral improvements, and real user workflows determine whether those improvements are valuable. Every increment should state what capability exists, how the owner can exercise it, what evidence demonstrates it, what remains simulated, and how it leads to the next useful workflow. Do not build several milestones of infrastructure without testing a meaningful workflow.
+Start each change with a concrete user problem. Choose the simplest maintainable solution that meets the quality and reliability requirements. For each increment, show how the owner can exercise the capability, what the checks establish and what remains simulated. Test a meaningful workflow early.
+
+Use research to guide significant decisions and controlled comparisons to test uncertain improvements. For example, keep a verification reminder only where it reduces missed checks without creating excessive interruptions. Always enforce required checks. Routine usability and correctness fixes can rely on direct observations and regression tests.
 
 For changes to context, memory or model behavior, apply [the model upgrade principle](VISION.md#design-for-intelligence-abundance). Identify which assistance could be removed, how a replacement model can inspect authorized evidence, and how to detect stale advice. Keep the review focused on the current change.
 
@@ -80,7 +82,7 @@ Use semantic commits. Stage intended files explicitly and review the diff before
 
 ## Explicit non-goals for the current stage
 
-- No additional live provider dialect, streaming provider mode, automatic retry, provider fallback, real command execution, host workspace mutation, containers, durable journal, SQLite, or session recovery in the current prototype.
+- No additional live provider dialect, streaming provider mode, automatic retry, provider fallback, real command execution, host workspace mutation, containers, durable journal, SQLite, or session recovery in the current read-only workflow.
 - No live model call or source-code disclosure without a qualified provider-specific accounting strategy plus the explicit provider, model, data-class, file, timeout, input/output, cost and spending authorization enforced by `kriya ask`.
 - No Cargo workspace, plugin framework, scripting language, distributed event system, TUI, daemon, or multi-agent orchestrator.
 - No automatic Ganesh installation or service management.
